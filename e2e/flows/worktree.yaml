@@ -1,7 +1,7 @@
 # In a git checkout (e2e/run.sh makes ~/repo on the throwaway host): a new
 # worktree from the space's menu opens a space on it; removing it closes that
 # space. e2e/run.sh checks git's own list afterwards.
-appId: io.github.osc100.zagal.e2e
+appId: io.github.mrtnvgh.zagal.e2e
 name: worktree
 ---
 - launchApp

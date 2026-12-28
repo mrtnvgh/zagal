@@ -1,5 +1,5 @@
 # A second tab with +, renamed and closed from its menu (a long press).
-appId: io.github.osc100.zagal.e2e
+appId: io.github.mrtnvgh.zagal.e2e
 name: tabs
 ---
 - launchApp

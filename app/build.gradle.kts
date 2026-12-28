@@ -8,7 +8,7 @@ android {
     namespace = "dev.herdr.mobile"
     compileSdk = 37
     defaultConfig {
-        applicationId = "io.github.osc100.zagal"
+        applicationId = "io.github.mrtnvgh.zagal"
         minSdk = 29
         targetSdk = 37
         versionCode = 7
@@ -37,8 +37,8 @@ android {
             applicationIdSuffix = ".dev"
             versionNameSuffix = "-dev"
             resValue("string", "app_name", "Zagal dev")
-            manifestPlaceholders["scheme"] = "zagal-dev"
-            buildConfigField("String", "SCHEME", "\"zagal-dev\"")
+            manifestPlaceholders["scheme"] = "zagal-mrtnvgh-dev"
+            buildConfigField("String", "SCHEME", "\"zagal-mrtnvgh-dev\"")
         }
         // End-to-end runs (e2e/run.sh) clear its data every time: its own app,
         // so a debug install keeps its hosts and its key.
@@ -47,14 +47,14 @@ android {
             applicationIdSuffix = ".e2e"
             versionNameSuffix = "-e2e"
             resValue("string", "app_name", "Zagal e2e")
-            manifestPlaceholders["scheme"] = "zagal-e2e"
-            buildConfigField("String", "SCHEME", "\"zagal-e2e\"")
+            manifestPlaceholders["scheme"] = "zagal-mrtnvgh-e2e"
+            buildConfigField("String", "SCHEME", "\"zagal-mrtnvgh-e2e\"")
             matchingFallbacks += "debug"
         }
         release {
             resValue("string", "app_name", "Zagal")
-            manifestPlaceholders["scheme"] = "zagal"
-            buildConfigField("String", "SCHEME", "\"zagal\"")
+            manifestPlaceholders["scheme"] = "zagal-mrtnvgh"
+            buildConfigField("String", "SCHEME", "\"zagal-mrtnvgh\"")
             signingConfig = signingConfigs.findByName("release")
         }
     }

@@ -9,9 +9,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Osc100/zagal/releases/latest"><img src="https://img.shields.io/github/v/release/Osc100/zagal" alt="Latest release"></a>
-  <a href="https://github.com/Osc100/zagal/actions/workflows/ci.yml"><img src="https://github.com/Osc100/zagal/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/Osc100/zagal" alt="License"></a>
+  <a href="https://github.com/mrtnvgh/zagal/releases/latest"><img src="https://img.shields.io/github/v/release/mrtnvgh/zagal" alt="Latest release"></a>
+  <a href="https://github.com/mrtnvgh/zagal/actions/workflows/ci.yml"><img src="https://github.com/mrtnvgh/zagal/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/mrtnvgh/zagal" alt="License"></a>
 </p>
 
 <p align="center">
@@ -56,7 +56,7 @@ to set up.
 
 ## Install
 
-Get the APK from the [latest release](https://github.com/Osc100/zagal/releases/latest),
+Get the APK from the [latest release](https://github.com/mrtnvgh/zagal/releases/latest),
 or add this repository to [Obtainium](https://obtainium.imranr.dev) for
 updates.
 

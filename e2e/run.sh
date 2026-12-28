@@ -19,7 +19,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 port=${ZAGAL_E2E_PORT:-2222}
-app=io.github.osc100.zagal.e2e
+app=io.github.mrtnvgh.zagal.e2e
 mark="zagal-e2e-$RANDOM$RANDOM"
 host=zagal-e2e-$$
 engine=${ZAGAL_E2E_ENGINE:-$(command -v podman || command -v docker || true)}

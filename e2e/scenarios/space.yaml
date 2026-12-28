@@ -1,5 +1,5 @@
 # A space of their own for the scenarios (e2e/run.sh): a new shell, on screen.
-appId: io.github.osc100.zagal.e2e
+appId: io.github.mrtnvgh.zagal.e2e
 name: scenario space
 ---
 - launchApp:

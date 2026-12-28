@@ -1,7 +1,7 @@
 # Add the throwaway host, trust its key, open a shell in a new space and type
 # into it. e2e/run.sh checks on the host that the line arrived: the grid is
 # drawn by ghostty, so the flow can't read it.
-appId: io.github.osc100.zagal.e2e
+appId: io.github.mrtnvgh.zagal.e2e
 name: connect
 env:
   HOST: ${HOST}

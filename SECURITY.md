@@ -6,7 +6,7 @@ taken seriously.
 ## Reporting a vulnerability
 
 Please don't open a public issue. Report it privately through
-[GitHub's vulnerability reporting](https://github.com/Osc100/zagal/security/advisories/new),
+[GitHub's vulnerability reporting](https://github.com/mrtnvgh/zagal/security/advisories/new),
 with the steps to reproduce it and the Zagal and Android versions.
 
 You'll get an answer within a week. Once it's fixed and released, the
