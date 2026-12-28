@@ -65,6 +65,12 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
   /** A link tapped (OSC 8 or a written http(s) URL), for the host to open; true when it did. */
   var onLink: ((String) -> Boolean)? = null
 
+  /** Tapped while [observeOnly]: the soft keyboard stays down, and the host may prompt to take over. */
+  var onObserveTap: (() -> Unit)? = null
+
+  /** The user pinched the font to a new size (dp). */
+  var onZoom: ((Float) -> Unit)? = null
+
   /**
    * Images for the program: the keyboard's (a screenshot or copied image it
    * offers, a sticker) or the clipboard's, pasted. Their content URIs, for
@@ -254,14 +260,16 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
         // has no Ctrl to hold (a mouse does, and Ctrl+clicks, as on the desktop). A
         // long press still selects, and offers it as "Open link".
         if (openLinkAt(e.x, e.y)) return true
+        if (observeOnly) {
+          onObserveTap?.invoke()
+          return true
+        }
         // A program that takes the mouse (htop, lazygit, vim with mouse=a) gets the tap as a click.
         if (tracksMouse()) {
           sendMouse(MOUSE_PRESS, MOUSE_LEFT, e.x, e.y, e.metaState, anyPressed = true)
           sendMouse(MOUSE_RELEASE, MOUSE_LEFT, e.x, e.y, e.metaState, anyPressed = false)
         }
-        requestFocus()
-        context.getSystemService(InputMethodManager::class.java)
-          ?.showSoftInput(this@GhosttyTerminalView, 0)
+        showKeyboard()
         return true
       }
 
@@ -331,6 +339,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
         if (steps != 0) {
           pinchLastScale += steps * PINCH_SCALE_STEP
           setFontSize(painter.fontSizeDp + steps)
+          onZoom?.invoke(painter.fontSizeDp)
         }
         return true
       }
@@ -352,6 +361,20 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
    */
   fun setFontSize(dp: Float) {
     if (painter.setFontSize(dp)) remeasure()
+  }
+
+  /** Focuses this view and opens the soft keyboard. */
+  fun showKeyboard() {
+    requestFocus()
+    context.getSystemService(InputMethodManager::class.java)
+      ?.showSoftInput(this, 0)
+  }
+
+  /** Dismisses the soft keyboard if attached to a window. */
+  fun hideKeyboard() {
+    val token = windowToken ?: return
+    context.getSystemService(InputMethodManager::class.java)
+      ?.hideSoftInputFromWindow(token, 0)
   }
 
   private fun remeasure() {

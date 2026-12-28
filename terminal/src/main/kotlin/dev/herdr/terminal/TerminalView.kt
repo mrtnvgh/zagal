@@ -72,11 +72,19 @@ class TerminalView(context: Context) : LinearLayout(context) {
      */
     var onImages: ((List<android.net.Uri>) -> Unit)? = null
 
+    /** Tapped while [observeOnly]; the soft keyboard stays closed. */
+    var onObserveTap: (() -> Unit)? = null
+
+    /** The user pinched to a new font size (dp). */
+    var onZoom: ((Float) -> Unit)? = null
+
     private val terminal = GhosttyTerminalView(context).also { view ->
         view.onInputBytes = { bytes -> onInput?.invoke(bytes) }
         view.onGridResize = { cols, rows -> onResize?.invoke(cols, rows) }
         view.onLink = { link -> onLink?.invoke(link) == true }
         view.onImages = { uris -> onImages?.invoke(uris) }
+        view.onObserveTap = { onObserveTap?.invoke() }
+        view.onZoom = { dp -> onZoom?.invoke(dp) }
     }
 
     /**
@@ -193,6 +201,12 @@ class TerminalView(context: Context) : LinearLayout(context) {
 
     /** Base font size in dp (default 14, clamped 4–64); the grid reflows in place. */
     fun setFontSize(dp: Float) = terminal.setFontSize(dp)
+
+    /** Opens the soft keyboard on the terminal grid. */
+    fun showKeyboard() = terminal.showKeyboard()
+
+    /** Closes the soft keyboard if it's up. */
+    fun hideKeyboard() = terminal.hideKeyboard()
 
     /** The terminal font; null is the system monospace. The grid reflows. */
     fun setTypeface(typeface: Typeface?) {

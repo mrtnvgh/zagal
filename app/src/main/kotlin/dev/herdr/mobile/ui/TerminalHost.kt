@@ -104,6 +104,8 @@ private class Live(val view: TerminalView, val state: MutableStateFlow<PaneState
 
     /** The font size set here, and the grid that made; null until it's laid out. */
     var font = 0f
+    var styledFont = 0f
+    var pinched = false
     val grid = MutableStateFlow<Pair<Int, Int>?>(null)
 
     /** Output is being parsed: what the view sends now is its answer to the program, not you. */
@@ -195,19 +197,23 @@ class TerminalHost(
         }
         shown.value = live
         if (madeHere(address)) takeOver()
+        else if (live.observing.value) live.view.hideKeyboard()
         live.view.detach()
         return live.view
     }
 
     /** Takes the terminal on screen over: it's sized to this screen, and typing goes to it. */
-    fun takeOver() {
+    fun takeOver(showKeyboard: Boolean = false) {
         val live = shown.value ?: return
-        if (!live.observing.value) return
-        live.observing.value = false
-        // Your font size first: the program is given the grid that makes.
-        fit(live)
-        live.view.observeOnly = false
-        _refused.value = false
+        if (live.observing.value) {
+            live.observing.value = false
+            live.pinched = false
+            // Your font size first: the program is given the grid that makes.
+            fit(live)
+            live.view.observeOnly = false
+            _refused.value = false
+        }
+        if (showKeyboard) live.view.showKeyboard()
     }
 
     /** How many terminal screens there are: two for a moment, when one takes the other's place. */
@@ -231,6 +237,8 @@ class TerminalHost(
         if (live.observing.value) return
         live.view.observeOnly = true
         live.observing.value = true
+        live.pinched = false
+        live.view.hideKeyboard()
         fit(live)
     }
 
@@ -277,10 +285,16 @@ class TerminalHost(
         }
         made.onResize = { cols, rows -> live.stream?.resize(cols, rows) }
         // Laid out, or laid out anew (rotation, the keyboard).
+        made.onObserveTap = ::refuse
+        made.onZoom = { dp ->
+            live.pinched = true
+            live.font = dp
+            live.grid.value = made.gridSize
+        }
         made.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             when {
                 made.gridSize == live.grid.value -> {}
-                live.observing.value -> fit(live)
+                live.observing.value && !live.pinched -> fit(live)
                 // Yours: a font you pinched stays.
                 else -> live.grid.value = made.gridSize
             }
@@ -291,7 +305,7 @@ class TerminalHost(
             launch {
                 sizes(address).collect {
                     live.own = it
-                    if (live.observing.value) fit(live)
+                    if (live.observing.value && !live.pinched) fit(live)
                 }
             }
             // The connection it was last attached over: another one means the line dropped,
@@ -424,8 +438,14 @@ class TerminalHost(
         val live = shown.value ?: return
         val v = live.view
         v.setTypeface(typeface(prefs.font))
-        font = prefs.fontSize.toFloat()
-        fit(live)
+        val targetFont = prefs.fontSize.toFloat()
+        val fontChanged = targetFont != font || live.styledFont != targetFont
+        font = targetFont
+        if (fontChanged) {
+            live.styledFont = targetFont
+            live.pinched = false
+            fit(live)
+        }
         v.setLigatures(prefs.drawLigatures)
         v.setKeyBar(
             when {

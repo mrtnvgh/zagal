@@ -193,8 +193,9 @@ fun TerminalScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
+                    val takePrompt = sending == null && state is PaneState.Live && refused
                     val label = sending ?: when (val s = state) {
-                        PaneState.Live -> if (refused) "watching only: tap Observe to type here" else null
+                        PaneState.Live -> null
                         PaneState.Waiting -> "connecting…"
                         PaneState.Attaching -> "attaching…"
                         is PaneState.Ended -> s.why
@@ -203,7 +204,30 @@ fun TerminalScreen(
                     // Over the terminal, not above it: its size (the agent's, once fitted) stays.
                     Column(Modifier.align(Alignment.TopEnd)) {
                         if (terminal?.facts?.question != null) AskBanner { onAsk(address) }
-                        if (label != null) Surface(
+                        if (takePrompt) Surface(
+                            onClick = { host.takeOver(showKeyboard = true) },
+                            modifier = Modifier.align(Alignment.End).padding(8.dp),
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shadowElevation = 2.dp,
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "Watching only",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = GeistMono),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    "Tap to type",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = GeistMono, fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        } else if (label != null) Surface(
                             Modifier.align(Alignment.End).padding(8.dp),
                             shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
