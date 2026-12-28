@@ -187,8 +187,8 @@ internal class Link(
             val next = connect(duplex)
             mine = next
             core.use(next)
-            client.value = next
             problem.value = null
+            client.value = next
             up()
             next.state.first { it == ConnectionState.Lost }
         } finally {
