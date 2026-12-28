@@ -20,6 +20,21 @@ android {
     testOptions.unitTests.isIncludeAndroidResources = true
 }
 
+
+// Have Gradle download and cache Robolectric's SDK 35 jar rather than letting
+// Robolectric's MavenArtifactFetcher race or hit Maven Central errors on CI.
+val robolectricSdk = configurations.create("robolectricSdk") { isTransitive = false }
+
+tasks.withType<Test>().configureEach {
+    val sdkFiles = robolectricSdk.incoming.files
+    jvmArgumentProviders += CommandLineArgumentProvider {
+        listOf(
+            "-Drobolectric.offline=true",
+            "-Drobolectric.dependency.dir=${sdkFiles.singleFile.parentFile.absolutePath}",
+        )
+    }
+}
+
 dependencies {
     implementation(project(":core"))
     implementation(libs.jsch)
@@ -28,4 +43,5 @@ dependencies {
     testImplementation(kotlin("test-junit"))
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
+    robolectricSdk(libs.robolectric.android.all)
 }
