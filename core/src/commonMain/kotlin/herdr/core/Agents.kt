@@ -1,15 +1,19 @@
 // What `herdr-agents` says about the agents it runs: its `agents.*` labels
 // read by the rules of its sidebar on the desktop (herdr-agents-sidebar/
 // main.js) and its own (herdr-agents/src/issues.rs, questions.rs), and the
-// commands the phone gives it (`question`, `limits`).
+// commands the phone gives it (`question`, `limits`, `control`, `pending`...).
 
 package herdr.core
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -301,7 +305,11 @@ fun askTargetOf(address: String, record: TerminalRecord): AskTarget? = pendingQu
 @Serializable
 data class AgentsApi(val version: String, val commands: Set<String>)
 
-/** A usage window: `tag` names it (`5h`, `7d`). */
+/**
+ * A usage window: `tag` names it (`5h`, `7d`). [resetIn] was said when the
+ * numbers were read; [resetsAt] (unix seconds, newer versions) keeps counting:
+ * see [formatRemainingSeconds].
+ */
 @Serializable
 data class LimitWindow(
     val tag: String,
@@ -319,6 +327,31 @@ data class LimitProvider(
     val status: String = "",
     val note: String = "",
     val windows: List<LimitWindow> = emptyList(),
+)
+
+/** A control running on the agent's machine: ask for its [controlResult] there. */
+@Serializable
+data class ControlJob(val job: String, val token: String)
+
+/** [ok] and [message] only count once it's [done]. */
+@Serializable
+data class ControlOutcome(val done: Boolean, val ok: Boolean = false, val message: String = "")
+
+/** An undelivered message; `state` in herdr-agents' own words, `text` as written. */
+@Serializable
+data class PendingMessage(val id: String, val to: String, val state: String, val text: String)
+
+/** A main that ended with its conversation saved: [resumeMain] brings it back. */
+data class EndedMain(
+    val address: String,
+    val session: String,
+    val harness: String,
+    /** The terminal's name, else its last title; can be empty. */
+    val name: String,
+    val cwd: String,
+    val model: ModelInfo,
+    val finishedMs: Long?,
+    val createdMs: Long?,
 )
 
 // What versions without `api` can do.
@@ -398,4 +431,116 @@ suspend fun fetchLimits(client: Client, on: String? = null, fresh: Boolean = fal
     // It asks several providers, some through their own CLI (15 s each).
     val out = agents(client, on, listOfNotNull("limits", "--fresh".takeIf { fresh }), timeoutS = 60).said()
     return lenient.decodeFromString(ListSerializer(LimitProvider.serializer()), out)
+}
+
+/**
+ * Time left until `resetsAtSec` in herdr-agents' words (limits.rs
+ * `format_reset`: minutes round up): `2d 3h`, `2h 5m`, `34m`. Null once it's past.
+ */
+fun formatRemainingSeconds(resetsAtSec: Long, nowSec: Long): String? {
+    if (resetsAtSec <= nowSec) return null
+    val minutes = (resetsAtSec - nowSec + 59) / 60
+    val days = minutes / 1440
+    val hours = minutes % 1440 / 60
+    val mins = minutes % 60
+    val parts = if (days > 0) listOf(days to "d", hours to "h") else listOf(hours to "h", mins to "m")
+    return parts.filter { it.first > 0 }.joinToString(" ") { (n, unit) -> "$n$unit" }
+}
+
+/** The address on its own machine, as herdr-agents there takes it: `beta/t1` → `t1`. */
+fun bareAddress(address: String): String = local(address, machineOf(address))
+
+/** Runs a command about one terminal on that terminal's machine. */
+private suspend fun about(client: Client, address: String, command: String, args: List<String>, timeoutS: Int): String =
+    agents(client, machineOf(address), listOf(command, bareAddress(address)) + args, ByteArray(0), timeoutS).said()
+
+/** Stops an agent and all its helpers. Returns what herdr-agents says about it. */
+suspend fun stopTree(client: Client, address: String, pid: String, session: String): String =
+    about(client, address, "stop-tree", listOf(pid, session), timeoutS = 300)
+
+/** Makes an idle agent read its settings again. Refused when it changed since `turn`. */
+suspend fun reloadSettings(client: Client, address: String, pid: String, session: String, turn: Long): String =
+    about(client, address, "control", listOf(pid, session, "$turn", "reload-settings"), timeoutS = 60)
+
+/** Starts a control that takes longer than a call (`handoff`, `move-to-machine`): poll [controlResult]. */
+suspend fun controlStart(
+    client: Client,
+    address: String,
+    pid: String,
+    session: String,
+    turn: Long,
+    action: List<String>,
+): ControlJob {
+    val out = about(client, address, "control-start", listOf(pid, session, "$turn") + action, timeoutS = 30)
+    return lenient.decodeFromString(ControlJob.serializer(), out)
+}
+
+/**
+ * How a [controlStart] job is doing; `on`: the machine it was started on. An
+ * [IllegalStateException] is herdr-agents' own (the job ended unclearly, or is
+ * gone): final, stop polling. An [RpcError] is only the call's.
+ */
+suspend fun controlResult(client: Client, on: String?, job: String, token: String): ControlOutcome {
+    val out = agents(client, on, listOf("control-result", job, token), ByteArray(0), timeoutS = 20).said()
+    return lenient.decodeFromString(ControlOutcome.serializer(), out)
+}
+
+/** What an agent sent, or was sent, that hasn't arrived yet. */
+suspend fun pendingMessages(client: Client, address: String): List<PendingMessage> =
+    lenient.decodeFromString(
+        ListSerializer(PendingMessage.serializer()),
+        about(client, address, "pending", listOf("--json"), timeoutS = 30),
+    )
+
+/** Drops one of the [pendingMessages]. */
+suspend fun discardMessage(client: Client, address: String, id: String): String =
+    about(client, address, "discard", listOf(id), timeoutS = 30)
+
+private val UUID = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+/**
+ * The mains that ended and can be resumed, the last to end first, one per
+ * conversation. Not those stopped on purpose, nor a conversation that runs in
+ * a live terminal, here or among `liveSessions` (what other hosts run).
+ */
+suspend fun listEndedMains(client: Client, liveSessions: Set<String> = emptySet()): List<EndedMain> {
+    val reply = client.call("terminal.list", buildJsonObject { put("all", true) })
+    val (live, ended) = compact.decodeFromJsonElement(Snapshot.serializer(), reply).terminals
+        .partition { it.state == "live" }
+    val running = liveSessions + live.mapNotNull { factsOf(it)?.session }
+    return ended.mapNotNull { r ->
+        val facts = factsOf(r)?.takeIf { it.role == null && !it.stopped } ?: return@mapNotNull null
+        val session = facts.session?.takeIf { UUID.matches(it) && it !in running } ?: return@mapNotNull null
+        EndedMain(
+            address = r.address,
+            session = session,
+            harness = facts.harness.orEmpty(),
+            name = line(r.name).ifEmpty { line(r.title) },
+            cwd = facts.cwd.orEmpty(),
+            model = facts.model,
+            finishedMs = r.finishedMs,
+            createdMs = r.createdMs,
+        )
+    }.sortedByDescending { it.finishedMs ?: it.createdMs ?: 0 }.distinctBy { it.session }
+}
+
+/**
+ * Brings an ended main's conversation back in a new terminal on its machine and
+ * returns that terminal's address. herdr-agents wants a terminal for this, so
+ * it's run in one: a refusal shows there, not here.
+ */
+suspend fun resumeMain(client: Client, address: String, cwd: String): String {
+    if (!client.has("terminal.run")) error("this core can't terminal.run")
+    val machine = machineOf(address)
+    val argv = listOf("env", "-u", "HERDR_AGENTS_ACTIVE", "herdr-agents", "resume", bareAddress(address))
+    val r = client.call("terminal.run", buildJsonObject {
+        put("argv", JsonArray(argv.map(::JsonPrimitive)))
+        put("cwd", if (cwd.isEmpty()) JsonNull else JsonPrimitive(cwd))
+        put("env", ENV)
+        put("labels", buildJsonObject { put("herdr.seen", "0") })
+        put("on", machine?.let(::JsonPrimitive) ?: JsonNull)
+        put("keep", true)
+    }) as? JsonObject
+    val created = r?.string("address")?.ifEmpty { null } ?: error("terminal.run: no address in reply")
+    return qualify(local(created, machine), machine)
 }

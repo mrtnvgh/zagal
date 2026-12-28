@@ -122,6 +122,12 @@ private class Ways(snaps: List<Pair<Host, SessionSnapshot>>) {
         val way = via[id(s, machine) ?: machine] ?: return ref(h.id, address)
         return ref(way.host, qualify(address.substringAfterLast('/'), way.machine))
     }
+
+    /** See [Terminal.uid]; a core whose id isn't known goes by the way there. */
+    fun uid(h: Host, s: SessionSnapshot, address: String): String {
+        val machine = machineOf(address)
+        return "${id(s, machine) ?: ref(h.id, machine.orEmpty())}/${address.substringAfterLast('/')}"
+    }
 }
 
 /**
@@ -196,6 +202,7 @@ internal fun merge(snaps: List<Pair<Host, SessionSnapshot>>, idle: Boolean): Ses
                 cwd = t.cwd,
                 facts = t.facts,
                 alert = t.alert,
+                uid = ways.uid(h, s, t.address),
             )
             // What a host that's down last said counts for nothing when another still reaches the machine.
             val stale = s.connection != CoreConnection.Connected && ways.ref(h, s, t.address) != address

@@ -32,6 +32,7 @@ import dev.herdr.mobile.session.hostOf
 import dev.herdr.mobile.session.localOf
 import dev.herdr.mobile.session.parseTarget
 import dev.herdr.mobile.session.reason
+import dev.herdr.mobile.ui.AskViewModel
 import dev.herdr.ssh.KeyUnreadableException
 import dev.herdr.ssh.PhoneKey
 import dev.herdr.ssh.Seen
@@ -347,6 +348,7 @@ val AppViewModels: ViewModelProvider.Factory = viewModelFactory {
     initializer { container(this).run { AgentsViewModel(live, actions, store, selection) } }
     initializer { container(this).run { SpacesViewModel(live, actions, store, selection, git) } }
     initializer { container(this).run { TerminalViewModel(live, actions, store, selection) } }
+    initializer { container(this).run { AskViewModel(agents) } }
     initializer { container(this).run { SettingsViewModel(live, store, notifier, key, localNetwork) } }
 }
 

@@ -88,7 +88,16 @@ data class Terminal(
     val facts: AgentFacts? = null,
     /** Why it needs attention itself, regardless of its helpers. */
     val alert: AgentAlert? = null,
-)
+    /**
+     * The same terminal whichever host shows it: its core's id and the core's
+     * own address. [address] follows the way there, which changes as hosts
+     * come and go.
+     */
+    val uid: String = address,
+) {
+    /** The core it runs in: [uid] without the terminal. */
+    val core: String get() = uid.substringBeforeLast('/', hostOf(address))
+}
 
 data class Session(
     /** What the connection badge says: the host's name, or how many hosts are up. */

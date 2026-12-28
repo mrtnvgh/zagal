@@ -429,6 +429,12 @@ private fun GeneralSection(vm: SettingsViewModel) {
         }
     }
     SwitchItem("Alert sound", prefs.sounds, enabled = on) { vm.setPrefs { it.copy(sounds = !it.sounds) } }
+    SwitchItem(
+        "Show preview on lock screen",
+        prefs.alertPreviewOnLockScreen,
+        "What an agent asks or shows. When off, follows Android's setting for sensitive notifications.",
+        enabled = on,
+    ) { vm.setPrefs { it.copy(alertPreviewOnLockScreen = !it.alertPreviewOnLockScreen) } }
     SwitchItem("Confirm before closing", prefs.confirmClose, "Tabs and spaces") { vm.setPrefs { it.copy(confirmClose = !it.confirmClose) } }
     SwitchItem("Full screen", prefs.fullscreen, "Hides the status and navigation bars. Swipe from an edge to see them.") {
         vm.setPrefs { it.copy(fullscreen = !it.fullscreen) }

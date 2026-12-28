@@ -2,7 +2,8 @@
 // settings, as Navigation Compose destinations under a Material navigation
 // bar (a tablet shows them on one screen instead: WideApp.kt). The bar steps aside while typing, so the terminal keeps its height.
 // zagal://agents, zagal://spaces, zagal://settings and
-// zagal://terminal?address=<machine/t1> open them from outside (zagal-dev:// for debug builds).
+// zagal://terminal?address=<machine/t1> open them from outside (zagal-dev:// for debug builds);
+// zagal://ask?address=<…>&question=<id> opens an agent's question over whatever is there.
 
 package dev.herdr.mobile
 
@@ -38,9 +39,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.Painter
@@ -64,6 +68,8 @@ import androidx.navigation.navDeepLink
 import androidx.navigation.toRoute
 import dev.herdr.mobile.session.needYou
 import dev.herdr.mobile.ui.AgentsScreen
+import dev.herdr.mobile.ui.AskUserSheet
+import dev.herdr.mobile.ui.AskViewModel
 import dev.herdr.mobile.ui.HerdrTheme
 import dev.herdr.mobile.ui.LoadingScreen
 import dev.herdr.mobile.ui.Lucide
@@ -141,7 +147,14 @@ class MainActivity : FragmentActivity() {
                     }
                 }
                 // Test tags as resource ids: what end-to-end flows (e2e/) find things by.
-                Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) { if (loaded) App(main) }
+                Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
+                    if (loaded) {
+                        val ask: AskViewModel = appViewModel()
+                        App(main, ask::open)
+                        AskLinks(ask::open)
+                        AskUserSheet(ask)
+                    }
+                }
             }
         }
     }
@@ -192,6 +205,22 @@ internal fun OnNewIntent(onIntent: (Intent) -> Unit) {
     }
 }
 
+/** Opens the question a link names (an alert's), once: not again when the activity is made anew. */
+@Composable
+private fun AskLinks(open: (address: String, question: String?) -> Unit) {
+    fun follow(intent: Intent?) {
+        val uri = intent?.data?.takeIf { it.scheme == BuildConfig.SCHEME && it.host == "ask" } ?: return
+        uri.getQueryParameter("address")?.let { open(it, uri.getQueryParameter("question")) }
+    }
+    val activity = LocalActivity.current
+    var followed by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!followed) follow(activity?.intent)
+        followed = true
+    }
+    OnNewIntent(::follow)
+}
+
 /** The opening screen while it lasts: once a run, until the first host is in (or you move on). */
 @Composable
 fun Opening(main: MainViewModel) {
@@ -206,7 +235,7 @@ fun Opening(main: MainViewModel) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun App(main: MainViewModel) {
+private fun App(main: MainViewModel, ask: (address: String, question: String?) -> Unit) {
     val nav = rememberNavController()
     val context = LocalContext.current
     val session by main.session.collectAsStateWithLifecycle()
@@ -225,14 +254,16 @@ private fun App(main: MainViewModel) {
         }
     }
 
+    val onAsk: (String) -> Unit = { ask(it, null) }
+
     // A tablet (Material's expanded width): one screen with a sidebar instead of tabs.
-    if (LocalConfiguration.current.screenWidthDp >= 840) return WideApp(main, host, prefs)
+    if (LocalConfiguration.current.screenWidthDp >= 840) return WideApp(main, host, prefs, onAsk)
 
     val openTerminal: (String) -> Unit = { address ->
         main.select(address)
         nav.tab(Terminal())
     }
-    OnNewIntent { nav.handleDeepLink(it) }
+    OnNewIntent { if (it.data?.host != "ask") nav.handleDeepLink(it) }
     val entry by nav.currentBackStackEntryAsState()
     Scaffold(
         bottomBar = {
@@ -264,7 +295,7 @@ private fun App(main: MainViewModel) {
         Box(Modifier.padding(inner).consumeWindowInsets(inner)) {
             NavHost(nav, startDestination = Agents) {
                 composable<Agents>(deepLinks = links<Agents>("agents")) {
-                    AgentsScreen(appViewModel(), openTerminal) { nav.tab(Settings) }
+                    AgentsScreen(appViewModel(), openTerminal, onAsk) { nav.tab(Settings) }
                 }
                 composable<Spaces>(deepLinks = links<Spaces>("spaces")) {
                     SpacesScreen(appViewModel(), openTerminal)
@@ -274,7 +305,7 @@ private fun App(main: MainViewModel) {
                     // Picked while composing (not in an effect), so the screen's first frame already shows it.
                     val asked = e.toRoute<Terminal>().address
                     remember(asked) { asked?.also(main::select) }
-                    TerminalScreen(appViewModel(), host, prefs, openTerminal, onBack = { nav.popBackStack() })
+                    TerminalScreen(appViewModel(), host, prefs, openTerminal, onAsk, onBack = { nav.popBackStack() })
                 }
                 composable<Settings>(deepLinks = links<Settings>("settings")) {
                     SettingsScreen(appViewModel())

@@ -1,8 +1,8 @@
 // Herdr's attention alerts on the phone: a notification with the desktop's
-// sound when an agent needs you or finished while you weren't looking
-// (herdr-app's `Model::alert`), and the ongoing one the service shows while
-// agents work. One Android channel for the alerts, silent: the app plays the
-// sound itself, so each kind keeps its own and Settings can turn it off.
+// sound when an agent asks you something, needs you or finished while you
+// weren't looking (what rings: Watch.kt), and the ongoing one the service
+// shows while agents work. One Android channel for the alerts, silent: the app
+// plays the sound itself, so each kind keeps its own and Settings can turn it off.
 
 package dev.herdr.mobile.notify
 
@@ -19,40 +19,27 @@ import androidx.core.app.NotificationManagerCompat
 import dev.herdr.mobile.BuildConfig
 import dev.herdr.mobile.MainActivity
 import dev.herdr.mobile.R
+import dev.herdr.mobile.session.AgentOps
 import dev.herdr.mobile.session.Live
+import dev.herdr.mobile.session.Session
 import dev.herdr.mobile.session.Store
 import dev.herdr.mobile.session.hostOf
 import dev.herdr.mobile.session.localOf
-import dev.herdr.mobile.session.ref
-import herdr.core.AgentState
-import herdr.core.Attention
-import herdr.core.Connection
-import herdr.core.SessionSnapshot
-import herdr.core.Terminal
+import herdr.core.AskTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-
-enum class Alert { Blocked, Done }
-
-/**
- * The desktop's rule: entering blocked (or error) needs you; a busy agent
- * going quiet finished, which is news only if you weren't looking.
- */
-fun alertFor(prev: AgentState?, new: AgentState?, looking: Boolean): Alert? {
-    fun busy(s: AgentState?) = s == AgentState.Working || s?.blocked == true
-    return when {
-        new?.blocked == true && prev?.blocked != true -> Alert.Blocked
-        busy(prev) && new != null && !busy(new) && !looking -> Alert.Done
-        else -> null
-    }
-}
 
 // Box drawing and blocks: a TUI's frames and bars, nothing to read.
 private val CHROME = Regex("""[\s\u2500-\u259F]*""")
@@ -69,58 +56,16 @@ fun previewOf(screen: String, lines: Int = 6): String? =
         .joinToString("\n")
         .ifEmpty { null }
 
-/** One working agent, for the ongoing notification. */
-data class Working(val address: String, val title: String)
+/** How long a lead whose helpers just finished gets to carry on before it's news: it usually wakes up to read them. */
+private const val WAKE_MS = 5_000L
 
-/** An alert to give: the terminal (app-wide address) and whether you're looking at it. */
-data class Ring(val address: String, val terminal: Terminal, val alert: Alert, val looking: Boolean)
-
-/** What one look at the hosts says: alerts to give, agents working, alerts no longer news. */
-data class Tended(val rings: List<Ring>, val working: List<Working>, val settled: List<String>)
-
-/** What the agent's alert and the ongoing notification call it. */
-fun titleOf(t: Terminal): String =
-    t.detail ?: t.agent ?: t.name ?: t.program
-
-/**
- * Follows every host's terminals from snapshot to snapshot and says what
- * rings. What a host had when first listed isn't news, and words are kept
- * across a reconnect, so a lost link doesn't ring everything again.
- */
-class Watch {
-    /** Each terminal's last word, by app-wide address. */
-    private val words = HashMap<String, AgentState?>()
-
-    /** Hosts listed at least once. */
-    private val listed = HashSet<String>()
-
-    fun tend(snaps: List<Pair<String, SessionSnapshot>>, looking: (String) -> Boolean): Tended {
-        val rings = mutableListOf<Ring>()
-        val working = mutableListOf<Working>()
-        val settled = mutableListOf<String>()
-        for ((host, s) in snaps) {
-            if (s.connection != Connection.Connected) continue
-            val first = host !in listed && s.terminals.isNotEmpty()
-            for (t in s.terminals) {
-                val address = ref(host, t.address)
-                val prev = words[address]
-                words[address] = t.status
-                // Only ours ring: a sub-agent reports to its parent, and one in
-                // no space isn't on anyone's screen.
-                if (t.parent != null || t.space == null) continue
-                if (t.status == AgentState.Working) working += Working(address, titleOf(t))
-                if (t.attention != Attention.Blocked && t.attention != Attention.Done) settled += address
-                if (first) continue
-                val see = looking(address)
-                alertFor(prev, t.status, see)?.let { rings += Ring(address, t, it, see) }
-            }
-            if (s.terminals.isNotEmpty()) listed += host
-        }
-        return Tended(rings, working, settled)
-    }
-}
-
-class Notifier(private val context: Context, private val live: Live, private val store: Store, private val scope: CoroutineScope) {
+class Notifier(
+    private val context: Context,
+    private val live: Live,
+    private val agents: AgentOps,
+    private val store: Store,
+    private val scope: CoroutineScope,
+) {
     /** Whether the app is on screen (MainActivity started). */
     val foreground = MutableStateFlow(false)
 
@@ -133,38 +78,67 @@ class Notifier(private val context: Context, private val live: Live, private val
 
     private val manager = context.getSystemService(NotificationManager::class.java)
 
-    /** Alerts on screen, to take back once seen or busy again. */
-    private val posted = HashSet<String>()
+    private class Posted(val ring: Ring, val preview: String?)
+
+    /** Alerts on screen, by terminal ([Ring.uid]), to take back once seen, answered or busy again. */
+    private val posted = HashMap<String, Posted>()
 
     init {
         channels()
-        scope.launch { live.snapshots.collect(::tend) }
+        scope.launch {
+            combine(live.session, live.visible, foreground, ::Triple).collect { (session, visible, front) ->
+                tend(session) { front && it in visible }
+            }
+        }
         // Switched off: what's on screen goes too.
         scope.launch {
-            store.prefs.collect { if (!it.notifications) posted.toList().forEach(::cancel) }
+            store.prefs.collect { if (!it.notifications) posted.keys.toList().forEach(::cancel) }
+        }
+        // What's on the lock screen follows the switch at once.
+        scope.launch {
+            store.prefs.map { it.alertPreviewOnLockScreen }.distinctUntilChanged().drop(1).collect {
+                // Not the ones you swiped away.
+                val up = manager.activeNotifications.mapNotNullTo(HashSet()) { it.tag }
+                for (p in posted.values.toList()) if (p.ring.uid in up) post(p.ring, p.preview, quietly = true)
+            }
         }
     }
 
     /** Opted in (Settings) and allowed by Android. */
     private val on: Boolean get() = store.prefs.value.notifications && allowed()
 
-    private fun tend(snaps: List<Pair<String, SessionSnapshot>>) {
-        val visible = live.visible.value
-        val t = watch.tend(snaps) { foreground.value && it in visible }
+    private fun tend(session: Session, looking: (String) -> Boolean) {
+        val t = watch.tend(session, looking)
         t.settled.forEach(::cancel)
-        for (r in t.rings.takeIf { on }.orEmpty()) {
-            // Looking at one that needs you: the desktop rings, but there's nothing to show.
-            if (!(r.alert == Alert.Blocked && r.looking)) {
-                post(r.address, r.terminal, r.alert)
-                scope.launch { preview(r.address)?.let { post(r.address, r.terminal, r.alert, it) } }
+        for (r in t.rings) {
+            if (!r.unsettled) give(r)
+            else scope.launch {
+                delay(WAKE_MS)
+                if (watch.stands(r)) give(r)
             }
-            ring(if (r.alert == Alert.Blocked) R.raw.request else R.raw.done)
         }
         _working.value = t.working
     }
 
+    private fun give(r: Ring) {
+        if (!on) return
+        // Corrects one that's up: nothing new to hear. One that waited to be given is given corrected.
+        val corrects = r.correction && r.uid in posted
+        if (r.correction && !corrects && !r.unsettled) return
+        // Looking at one that needs you: the desktop rings, but there's nothing to show.
+        if (!r.looking) {
+            post(r, null, quietly = corrects)
+            scope.launch {
+                val preview = if (r.question != null) agents.questionPreview(r.question) else screen(r.address)
+                // Taken back, or another alert's by now.
+                if (preview != null && posted[r.uid]?.ring === r) post(r, preview, quietly = true)
+            }
+        }
+        if (!corrects) ring(if (r.alert == Alert.Done) R.raw.done else R.raw.request)
+    }
+
     /** What the agent shows now (what it asks, or how it finished), if its host answers. */
-    private suspend fun preview(address: String): String? {
+    private suspend fun screen(address: String): String? {
         val client = live.clientNow(hostOf(address)) ?: return null
         val read = try {
             client.call("terminal.read", buildJsonObject { put("terminal", localOf(address)) })
@@ -176,37 +150,37 @@ class Notifier(private val context: Context, private val live: Live, private val
         return ((read as? JsonObject)?.get("text") as? JsonPrimitive)?.content?.let(::previewOf)
     }
 
-    /** Posts (or, with what it shows, updates) the alert for a terminal. */
-    private fun post(address: String, t: Terminal, alert: Alert, preview: String? = null) {
+    /** Posts an alert, or updates it in place: `quietly`, without a second heads-up. */
+    private fun post(r: Ring, preview: String?, quietly: Boolean) {
         if (!allowed()) return
-        // Taken back (seen, busy again) before the preview came.
-        if (preview != null && address !in posted) return
-        val word = when (alert) {
-            Alert.Blocked -> "Needs you"
-            Alert.Done -> "Done"
-        }
-        val tool = t.agent ?: t.program
-        val where = listOfNotNull(t.where, t.machine).joinToString(" · ").ifEmpty { null }
-        val text = listOfNotNull(word, tool, where).joinToString(" · ")
+        val bare = store.prefs.value.alertPreviewOnLockScreen
         val n = NotificationCompat.Builder(context, ALERTS)
             .setSmallIcon(R.drawable.ic_stat_herdr)
-            .setContentTitle(titleOf(t))
-            .setContentText(text)
-            .apply { preview?.let { setStyle(NotificationCompat.BigTextStyle().bigText("$text\n\n$it")) } }
-            // The preview updates the alert in place: no second heads-up.
-            .setOnlyAlertOnce(preview != null)
-            .setCategory(if (alert == Alert.Blocked) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_STATUS)
-            .setContentIntent(open(context, address))
+            .setContentTitle(r.title)
+            .setContentText(r.text(preview))
+            .apply { preview?.let { setStyle(NotificationCompat.BigTextStyle().bigText(r.fullText(it))) } }
+            .setOnlyAlertOnce(quietly)
+            .setCategory(if (r.alert == Alert.Done) NotificationCompat.CATEGORY_STATUS else NotificationCompat.CATEGORY_REMINDER)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(if (r.question != null) ask(context, r.question) else open(context, r.address))
             .setGroup(GROUP)
             .setAutoCancel(true)
+            .setVisibility(if (bare) NotificationCompat.VISIBILITY_PUBLIC else NotificationCompat.VISIBILITY_PRIVATE)
+            .apply { if (!bare) setPublicVersion(redacted(r)) }
             .build()
-        posted += address
+        posted[r.uid] = Posted(r, preview)
         @Suppress("MissingPermission")
         NotificationManagerCompat.from(context).apply {
-            notify(address, ALERT_ID, n)
+            notify(r.uid, ALERT_ID, n)
             notify(SUMMARY_ID, summary())
         }
     }
+
+    /** What a locked screen shows of an alert: that there is one. */
+    private fun redacted(r: Ring) = NotificationCompat.Builder(context, ALERTS)
+        .setSmallIcon(R.drawable.ic_stat_herdr)
+        .setContentTitle(r.redacted)
+        .build()
 
     /** What the alerts fold under, two or more at once. */
     private fun summary() = NotificationCompat.Builder(context, ALERTS)
@@ -216,12 +190,14 @@ class Notifier(private val context: Context, private val live: Live, private val
         .setGroup(GROUP)
         .setGroupSummary(true)
         .setAutoCancel(true)
+        // A number: nothing to hide.
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
         .build()
 
-    private fun cancel(address: String) {
-        if (!posted.remove(address)) return
+    private fun cancel(uid: String) {
+        if (posted.remove(uid) == null) return
         NotificationManagerCompat.from(context).apply {
-            cancel(address, ALERT_ID)
+            cancel(uid, ALERT_ID)
             if (posted.isEmpty()) cancel(SUMMARY_ID)
         }
     }
@@ -248,7 +224,7 @@ class Notifier(private val context: Context, private val live: Live, private val
         manager.createNotificationChannels(
             listOf(
                 NotificationChannel(ALERTS, "Agents", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "An agent needs you or finished"
+                    description = "An agent asks, needs you or finished"
                     setSound(null, null)
                 },
                 NotificationChannel(WORKING, "Working", NotificationManager.IMPORTANCE_LOW).apply {
@@ -272,15 +248,19 @@ class Notifier(private val context: Context, private val live: Live, private val
             .build()
 
         /** Opens the app on `address` (a terminal), or on the agents list. */
-        fun open(context: Context, address: String?): PendingIntent {
-            val link = if (address == null) "${BuildConfig.SCHEME}://agents" else "${BuildConfig.SCHEME}://terminal?address=${Uri.encode(address)}"
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link), context, MainActivity::class.java)
-            return PendingIntent.getActivity(
-                context,
-                address?.hashCode() ?: 0,
-                intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-        }
+        fun open(context: Context, address: String?): PendingIntent =
+            link(context, if (address == null) "agents" else "terminal?address=${Uri.encode(address)}")
+
+        /** Opens the question itself, to answer. */
+        private fun ask(context: Context, target: AskTarget): PendingIntent =
+            link(context, "ask?address=${Uri.encode(target.address)}&question=${Uri.encode(target.question)}")
+
+        private fun link(context: Context, to: String): PendingIntent = PendingIntent.getActivity(
+            context,
+            to.hashCode(),
+            Intent(Intent.ACTION_VIEW, Uri.parse("${BuildConfig.SCHEME}://$to"), context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
     }
 }

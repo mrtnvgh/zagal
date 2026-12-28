@@ -118,9 +118,9 @@ private fun selected(on: Boolean) =
     if (on) ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer) else ListItemDefaults.colors()
 
 @Composable
-fun AgentsScreen(vm: AgentsViewModel, onOpen: (String) -> Unit, onAddHost: () -> Unit) {
+fun AgentsScreen(vm: AgentsViewModel, onOpen: (String) -> Unit, onAsk: (String) -> Unit, onAddHost: () -> Unit) {
     val session by vm.session.collectAsStateWithLifecycle()
-    TabScreen("Agents", Lucide.Bot, session, actions = { SortButton(vm) }) { AgentsList(vm, onOpen, onAddHost) }
+    TabScreen("Agents", Lucide.Bot, session, actions = { SortButton(vm) }) { AgentsList(vm, onOpen, onAsk, onAddHost) }
 }
 
 /** By what needs you (a clock), or by space (layers): a tap switches. */
@@ -141,17 +141,16 @@ fun SortButton(vm: AgentsViewModel, modifier: Modifier = Modifier) {
 /**
  * The agents with their teams ([TeamTree]): the Agents tab, or the sidebar's
  * lower half, `dense`, or its `rail` (folded: each lead's tool and mark,
- * nothing else). `onAsk`: what an agent's question opens; its terminal, where
- * it's asked, unless there's something better.
+ * nothing else). `onAsk`: opens an agent's question, to answer.
  */
 @Composable
 fun AgentsList(
     vm: AgentsViewModel,
     onOpen: (String) -> Unit,
+    onAsk: (String) -> Unit,
     onAddHost: () -> Unit,
     dense: Boolean = false,
     rail: Boolean = false,
-    onAsk: (Terminal) -> Unit = { onOpen(it.address) },
 ) {
     val session by vm.session.collectAsStateWithLifecycle()
     val current by vm.current.collectAsStateWithLifecycle()
@@ -196,7 +195,7 @@ fun AgentsList(
             current,
             TeamActions(
                 onOpen = { onOpen(it.address) },
-                onAsk = onAsk,
+                onAsk = { onAsk(it.address) },
                 onPin = pin,
                 onFold = { t, folded -> vm.foldHelpers(t.address, folded) },
                 onFoldSection = vm::foldSection,

@@ -67,7 +67,7 @@ private val SIDEBAR = 300.dp
 private val RAIL = 64.dp
 
 @Composable
-fun WideApp(main: MainViewModel, host: TerminalHost, prefs: Prefs) {
+fun WideApp(main: MainViewModel, host: TerminalHost, prefs: Prefs, onAsk: (String) -> Unit) {
     val session by main.session.collectAsStateWithLifecycle()
     var settings by rememberSaveable { mutableStateOf(false) }
     val rail = !prefs.sidebar
@@ -84,6 +84,8 @@ fun WideApp(main: MainViewModel, host: TerminalHost, prefs: Prefs) {
         when (uri.host) {
             "terminal" -> uri.getQueryParameter("address")?.let(open) ?: run { settings = false }
             "settings" -> settings = true
+            // The question's sheet opens over whatever is here (MainActivity.kt).
+            "ask" -> {}
             else -> settings = false
         }
     }
@@ -119,7 +121,7 @@ fun WideApp(main: MainViewModel, host: TerminalHost, prefs: Prefs) {
             HorizontalDivider()
             val agents: AgentsViewModel = appViewModel()
             Section("Agents", rail, Modifier.weight(1f), actions = { SortButton(agents, Modifier.size(32.dp)) }) {
-                AgentsList(agents, open, onAddHost = { settings = true }, dense = true, rail = rail)
+                AgentsList(agents, open, onAsk, onAddHost = { settings = true }, dense = true, rail = rail)
             }
             HorizontalDivider()
             val footer = Modifier.selectable(settings, role = Role.Tab) { settings = !settings }
@@ -148,7 +150,7 @@ fun WideApp(main: MainViewModel, host: TerminalHost, prefs: Prefs) {
                 SettingsScreen(appViewModel())
             } else {
                 Box {
-                    TerminalScreen(appViewModel(), host, prefs, open, onBack = {}, header = false)
+                    TerminalScreen(appViewModel(), host, prefs, open, onAsk, onBack = {}, header = false)
                     Opening(main)
                 }
             }

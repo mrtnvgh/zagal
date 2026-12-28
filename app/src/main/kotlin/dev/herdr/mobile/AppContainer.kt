@@ -8,6 +8,7 @@ import android.os.Build
 import dev.herdr.mobile.notify.HerdrService
 import dev.herdr.mobile.notify.Notifier
 import dev.herdr.mobile.session.Actions
+import dev.herdr.mobile.session.AgentOps
 import dev.herdr.mobile.session.Live
 import dev.herdr.mobile.session.LocalNetwork
 import dev.herdr.mobile.session.Networks
@@ -56,10 +57,11 @@ class AppContainer(context: Context) {
     val actions = Actions(live)
     val selection = Selection(store, scope)
     val git = SpaceGit(live, scope)
+    val agents = AgentOps(live, scope)
 
     /** Past the opening screen: once per run, not again each time the activity is made. */
     val started = MutableStateFlow(false)
-    val notifier = Notifier(context, live, store, scope)
+    val notifier = Notifier(context, live, agents, store, scope)
 
     init {
         // Opted in, on screen, with a host to reach: keep it reached once out of

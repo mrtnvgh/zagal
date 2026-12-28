@@ -215,14 +215,14 @@ class AgentsTest {
         assertNull(factsOf(TerminalRecord(buildJsonObject { put("labels", buildJsonObject { put("herdr.pinned", "1") }) })))
     }
 
-    private class Ran(val argv: List<String>, val on: String?, val input: String?)
+    private class Ran(val argv: List<String>, val on: String?, val input: String?, val timeout: Int?)
 
     /** herdr-agents on the other end: its args → code, stdout, stderr. */
     private suspend fun TestScope.agents(reply: (List<String>) -> Triple<Int, String, String>): Pair<List<Ran>, Client> {
         val ran = mutableListOf<Ran>()
         val core = FakeCore(this, mutableMapOf("machine.exec" to { p ->
             val argv = (p["argv"] as JsonArray).map { it.jsonPrimitive.content }
-            ran += Ran(argv, p.string("on"), p.string("input")?.let { Base64.decode(it).decodeToString() })
+            ran += Ran(argv, p.string("on"), p.string("input")?.let { Base64.decode(it).decodeToString() }, p.long("timeout")?.toInt())
             assertEquals(listOf("env", "-u", "HERDR_AGENTS_ACTIVE", "herdr-agents"), argv.take(4))
             val (code, out, err) = reply(argv.drop(4))
             buildJsonObject {
@@ -309,5 +309,207 @@ class AgentsTest {
         fetchLimits(client, "beta", fresh = true)
         assertEquals(listOf(listOf("limits"), listOf("limits", "--fresh")), ran.map { it.argv.drop(4) })
         assertEquals(listOf(null, "beta"), ran.map { it.on })
+    }
+
+    @Test
+    fun limitWindowsSayWhenTheyReset() = runTest {
+        val (_, client) = agents {
+            Triple(0, """[{"id":"claude","windows":[{"tag":"5h","usedPercentage":9.5,"resetIn":"34m","resetsAt":1798385000},
+                {"tag":"7d","usedPercentage":1,"resetsAt":null},{"tag":"old","usedPercentage":2,"resetIn":"1h"},{"tag":"new","usedPercentage":3,"resetsAt":5}]}]""", "")
+        }
+        val windows = fetchLimits(client).single().windows
+        assertEquals(
+            listOf(LimitWindow("5h", 9.5, "34m", 1798385000), LimitWindow("7d", 1.0), LimitWindow("old", 2.0, "1h"), LimitWindow("new", 3.0, null, 5)),
+            windows,
+        )
+        assertEquals("34m", formatRemainingSeconds(windows[0].resetsAt!!, 1798385000 - 34 * 60))
+        assertNull(formatRemainingSeconds(windows[3].resetsAt!!, 1798385000), "past")
+    }
+
+    // limits.rs `format_reset`
+    @Test
+    fun remainingTimeIsToldLikeHerdrAgentsDoes() {
+        for ((seconds, text) in listOf(
+            -1L to null, 0L to null, 1L to "1m", 60L to "1m", 61L to "2m", 3540L to "59m", 3541L to "1h", 3600L to "1h",
+            7500L to "2h 5m", 86_399L to "1d", 86_400L to "1d", 90_000L to "1d 1h", 86_700L to "1d", 183_900L to "2d 3h",
+        )) assertEquals(text, formatRemainingSeconds(1_000_000 + seconds, 1_000_000), "$seconds")
+        assertNull(formatRemainingSeconds(Long.MIN_VALUE, Long.MAX_VALUE))
+    }
+
+    @Test
+    fun anAddressIsBareOnItsOwnMachine() {
+        assertEquals(listOf("t1", "t1", "t1"), listOf("t1", "beta/t1", "a/b/t1").map(::bareAddress))
+    }
+
+    private val token = "0123456789abcdef0123456789abcdef"
+
+    /** Every command about a terminal, by name. */
+    private val commands: Map<String, suspend (Client, String) -> Any> = mapOf(
+        "stop-tree" to { c, a -> stopTree(c, a, "42", "s1") },
+        "control" to { c, a -> reloadSettings(c, a, "42", "s1", 7) },
+        "control-start" to { c, a -> controlStart(c, a, "42", "s1", 7, listOf("move-to-machine", "gamma", "/my src")) },
+        "control-result" to { c, a -> controlResult(c, machineOf(a), "t5", token) },
+        "pending" to { c, a -> pendingMessages(c, a) },
+        "discard" to { c, a -> discardMessage(c, a, "m1") },
+    )
+
+    @Test
+    fun commandsRunOnTheTerminalsOwnMachine() = runTest {
+        val (ran, client) = agents { args ->
+            Triple(0, when (args[0]) {
+                "control-start" -> """{"job":"t5","token":"$token","more":1}"""
+                "control-result" -> """{"done":false}"""
+                "pending" -> "[]"
+                "discard" -> ""
+                else -> "Did ${args[0]}.\n"
+            }, "")
+        }
+        val said = commands.mapValues { (_, run) -> run(client, "beta/t7").also { run(client, "t7") } }
+        assertEquals(
+            mapOf(
+                "stop-tree" to "Did stop-tree.", "control" to "Did control.", "control-start" to ControlJob("t5", token),
+                "control-result" to ControlOutcome(done = false), "pending" to emptyList<PendingMessage>(), "discard" to "",
+            ),
+            said,
+        )
+        val args = listOf(
+            listOf("stop-tree", "t7", "42", "s1"),
+            listOf("control", "t7", "42", "s1", "7", "reload-settings"),
+            listOf("control-start", "t7", "42", "s1", "7", "move-to-machine", "gamma", "/my src"),
+            listOf("control-result", "t5", token),
+            listOf("pending", "t7", "--json"),
+            listOf("discard", "t7", "m1"),
+        )
+        assertEquals(args.flatMap { listOf(it, it) }, ran.map { it.argv.drop(4) })
+        assertEquals(args.flatMap { listOf("beta", null) }, ran.map { it.on })
+        assertEquals(listOf(300, 60, 30, 20, 30, 30).flatMap { listOf(it, it) }, ran.map { it.timeout })
+        assertTrue(ran.all { it.input == "" }, "an empty stdin, not none")
+    }
+
+    @Test
+    fun aCommandThatFailsSaysWhyInItsOwnWords() = runTest {
+        val (_, client) = agents { Triple(1, "ignored", "herdr-agents: The agent changed or is no longer idle.\n") }
+        val (_, silent) = agents { Triple(3, "", "") }
+        for ((name, run) in commands) {
+            assertEquals("The agent changed or is no longer idle.", assertFailsWith<IllegalStateException>(name) { run(client, "beta/t7") }.message)
+            assertEquals("herdr-agents failed (3)", assertFailsWith<IllegalStateException>(name) { run(silent, "t7") }.message)
+        }
+        // The call's own failure is not herdr-agents': polling may go on.
+        val away = connect(
+            FakeCore(this, mutableMapOf("machine.exec" to { _ -> throw fault("unavailable") })).duplex,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        assertEquals("unavailable", assertFailsWith<RpcError> { controlResult(away, "beta", "t5", token) }.kind)
+    }
+
+    @Test
+    fun aControlJobEndsWellOrBadly() = runTest {
+        suspend fun outcome(json: String) = controlResult(agents { Triple(0, "$json\n", "") }.second, null, "t5", token)
+        assertEquals(ControlOutcome(false), outcome("""{"done":false}"""))
+        assertEquals(ControlOutcome(true, true, "Moved to beta."), outcome("""{"done":true,"ok":true,"message":"Moved to beta."}"""))
+        assertEquals(ControlOutcome(true, false, "No\nroom."), outcome("""{"done":true,"ok":false,"message":"No\nroom.","more":1}"""))
+    }
+
+    @Test
+    fun pendingMessagesKeepTheirTextAsWritten() = runTest {
+        val text = "\nFirst line\n\n\n  indented \"☕\"\n"
+        val json = JsonArray(listOf(
+            buildJsonObject {
+                put("id", "m1")
+                put("to", "parent (s0)")
+                put("state", "Uncertain (not retried)")
+                put("text", text)
+                put("more", 1)
+            },
+            buildJsonObject {
+                put("id", "m2")
+                put("to", "inbox")
+                put("state", "Queued")
+                put("text", "")
+            },
+        ))
+        val (_, client) = agents { Triple(0, "$json\n", "") }
+        assertEquals(
+            listOf(PendingMessage("m1", "parent (s0)", "Uncertain (not retried)", text), PendingMessage("m2", "inbox", "Queued", "")),
+            pendingMessages(client, "t7"),
+        )
+    }
+
+    private fun uuid(n: Int) = "0198c0de-0000-7000-8000-00000000000$n"
+
+    /** An ended main's terminal; `rest` as JSON fields. */
+    private fun ended(address: String, session: String, vararg labels: Pair<String, String>, state: String = "finished", rest: String = "") =
+        record("harness" to "claude", "session" to session, *labels, rest = """"address":"$address","state":"$state"${if (rest.isEmpty()) "" else ",$rest"}""")
+
+    private suspend fun TestScope.listing(vararg records: TerminalRecord): Pair<List<JsonObject>, Client> {
+        val asked = mutableListOf<JsonObject>()
+        val core = FakeCore(this, mutableMapOf("terminal.list" to { p ->
+            asked += p
+            buildJsonObject { put("terminals", JsonArray(records.map { it.json })) }
+        }))
+        return asked to connect(core.duplex, dispatcher = StandardTestDispatcher(testScheduler))
+    }
+
+    @Test
+    fun endedMainsAreTheOnesYouCanResume() = runTest {
+        val (asked, client) = listing(
+            ended("t1", uuid(1), "cwd" to "/src", "model" to "Opus 4.5 (high)", rest = """"name":"Fix it","title":"other","created_ms":5,"finished_ms":10"""),
+            ended("t2", uuid(2), state = "live"),
+            ended("t3", uuid(2), rest = """"finished_ms":90"""), // resumed in t2
+            ended("t4", uuid(3), rest = """"finished_ms":90"""), // runs on another host
+            ended("t5", uuid(4), "role" to "scout"),
+            ended("t6", uuid(5), "role" to "~"),
+            ended("t7", uuid(6), "stopped" to "1"),
+            ended("t8", ""),
+            ended("t9", "not-a-uuid"),
+            ended("t10", uuid(7) + "0"),
+            TerminalRecord(buildJsonObject { put("address", "t11"); put("state", "finished") }),
+            ended("beta/t1", uuid(8).uppercase(), rest = """"title":"✳ Look\n around","cwd":"/home","created_ms":20"""),
+        )
+        assertEquals(
+            listOf(
+                EndedMain("beta/t1", uuid(8).uppercase(), "claude", "✳ Look around", "/home", ModelInfo("", null), null, 20),
+                EndedMain("t1", uuid(1), "claude", "Fix it", "/src", ModelInfo("Opus 4.5", "high"), 10, 5),
+            ),
+            listEndedMains(client, setOf(uuid(3))),
+        )
+        assertEquals(listOf(buildJsonObject { put("all", true) }), asked)
+        assertTrue(listEndedMains(client).any { it.address == "t4" }, "nobody said it runs")
+    }
+
+    @Test
+    fun aConversationIsListedOnceWhereItEndedLast() = runTest {
+        val (_, client) = listing(
+            ended("t1", uuid(1), rest = """"finished_ms":10"""),
+            ended("t2", uuid(1), rest = """"finished_ms":30,"created_ms":1"""),
+            ended("t3", uuid(1), rest = """"created_ms":20"""),
+            ended("t4", uuid(2)),
+            ended("t5", uuid(3), rest = """"finished_ms":40"""),
+            ended("t6", uuid(4), rest = """"created_ms":25"""),
+        )
+        assertEquals(listOf("t5", "t2", "t6", "t4"), listEndedMains(client).map { it.address })
+        assertEquals(emptyList(), listEndedMains(listing().second))
+    }
+
+    @Test
+    fun aMainIsResumedInANewTerminalOnItsMachine() = runTest {
+        val herdr = FakeHerdr()
+        val client = connect(FakeCore(this, herdr.handlers).duplex, dispatcher = StandardTestDispatcher(testScheduler))
+        assertEquals("beta/t100", resumeMain(client, "beta/t7", "/my src"))
+        assertEquals("t101", resumeMain(client, "t7", ""))
+        val argv = JsonArray(listOf("env", "-u", "HERDR_AGENTS_ACTIVE", "herdr-agents", "resume", "t7").map(::JsonPrimitive))
+        for (run in herdr.runs) {
+            assertEquals(argv, run["argv"])
+            assertEquals(buildJsonObject { put("herdr.seen", "0") }, run["labels"])
+            assertEquals(true, run.bool("keep"))
+            assertEquals("xterm-256color", run["env"]!!.jsonObject.string("TERM"))
+        }
+        assertEquals(listOf("beta", null), herdr.runs.map { it.string("on") })
+        assertEquals(listOf("/my src", null), herdr.runs.map { it.string("cwd") })
+
+        herdr.failing["terminal.run"] = "unavailable"
+        assertEquals("unavailable", assertFailsWith<RpcError> { resumeMain(client, "beta/t7", "/") }.kind)
+        herdr.handlers["terminal.run"] = { _ -> JsonObject(emptyMap()) }
+        assertFailsWith<IllegalStateException> { resumeMain(client, "t7", "/") }
     }
 }

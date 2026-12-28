@@ -76,6 +76,8 @@ fun TerminalScreen(
     host: TerminalHost,
     prefs: Prefs,
     onOpen: (String) -> Unit,
+    /** Opens the question an agent waits on. */
+    onAsk: (String) -> Unit,
     onBack: () -> Unit,
     /** The space's bar on top; the tablet's sidebar already says where you are. */
     header: Boolean = true,
@@ -195,9 +197,11 @@ fun TerminalScreen(
                         is PaneState.Ended -> s.why
                         is PaneState.Failed -> s.why
                     }
-                    if (label != null) {
-                        Surface(
-                            Modifier.align(Alignment.TopEnd).padding(8.dp),
+                    // Over the terminal, not above it: its size (the agent's, once fitted) stays.
+                    Column(Modifier.align(Alignment.TopEnd)) {
+                        if (terminal?.facts?.question != null) AskBanner { onAsk(address) }
+                        if (label != null) Surface(
+                            Modifier.align(Alignment.End).padding(8.dp),
                             shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         ) {
@@ -219,6 +223,34 @@ fun TerminalScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+/** The open terminal's agent waits for an answer: a tap opens the question. Nothing opens by itself over your typing. */
+@Composable
+private fun AskBanner(onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().padding(8.dp).testTag("ask-banner"),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shadowElevation = 4.dp,
+    ) {
+        Row(
+            Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(herdr.blocked))
+            Text(
+                "Agent asked a question",
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text("Answer", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         }
     }
 }

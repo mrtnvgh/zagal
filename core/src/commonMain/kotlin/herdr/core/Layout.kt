@@ -26,7 +26,7 @@ private const val DOC = "herdr-app"
 private const val TRIES = 5
 
 // What the desktop says its terminals are (hc.rs `Core::run`).
-private val ENV = buildJsonObject {
+internal val ENV = buildJsonObject {
     put("TERM", "xterm-256color")
     put("COLORTERM", "truecolor")
     put("TERM_PROGRAM", "herdr")
