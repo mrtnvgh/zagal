@@ -20,7 +20,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import kotlin.io.encoding.Base64
 import kotlin.random.Random
 
 private const val DOC = "herdr-app"
@@ -205,7 +204,8 @@ private fun argvOf(run: Run?): List<String> {
 private fun strings(list: List<String>) = JsonArray(list.map(::JsonPrimitive))
 
 /**
- * Starts a terminal labeled with where it goes (window.rs `spawn`): empty
+ * Starts a terminal labeled with where it goes (window.rs `spawn`), none of
+ * its turns seen yet (labels.md): empty
  * cwd is the machine's home, `keep` makes a lost program come back as a shell.
  */
 private suspend fun start(
@@ -223,6 +223,7 @@ private suspend fun start(
         put("labels", buildJsonObject {
             put("herdr.space", space)
             put("herdr.tab", tab)
+            put("herdr.seen", "0")
         })
         put("on", on(machine))
         put("keep", true)
@@ -277,15 +278,9 @@ suspend fun templates(client: Client, machine: String? = null): List<Choice> {
 private suspend fun installed(client: Client, machine: String?, commands: List<String>): List<String> {
     if (!client.has("machine.exec")) return emptyList()
     val check = "for c; do command -v \"\$c\" >/dev/null 2>&1 && echo \"herdr-has:\$c\"; done"
-    val r = attempt {
-        client.call("machine.exec", buildJsonObject {
-            put("argv", strings(listOf("sh", "-c", check, "sh") + commands))
-            put("on", on(machine))
-            put("timeout", 20)
-        })
-    } as? JsonObject ?: return emptyList()
-    val out = attempt { Base64.decode(r.string("stdout") ?: "").decodeToString() } ?: return emptyList()
-    val found = out.split("herdr-has:").drop(1).map { it.trim().split(Regex("\\s+"))[0] }.toSet()
+    val r = attempt { client.exec(listOf("sh", "-c", check, "sh") + commands, on = machine, timeoutS = 20) }
+        ?: return emptyList()
+    val found = r.stdout.decodeToString().split("herdr-has:").drop(1).map { it.trim().split(Regex("\\s+"))[0] }.toSet()
     return commands.filter { it in found }
 }
 
@@ -435,6 +430,18 @@ suspend fun pin(client: Client, terminal: String, pinned: Boolean) {
     })
 }
 
+/**
+ * Says on the terminal, for every screen, that its turns up to `turn` were
+ * looked at (`herdr.seen`): a later one finishing makes it done again.
+ */
+suspend fun setSeen(client: Client, address: String, turn: Long) {
+    need(client, "terminal.label")
+    client.call("terminal.label", buildJsonObject {
+        put("terminal", address)
+        put("labels", buildJsonObject { put("herdr.seen", turn.toString()) })
+    })
+}
+
 data class Confirm(val title: String, val detail: String)
 
 /**
@@ -521,12 +528,16 @@ private suspend fun kill(client: Client, addresses: List<String>, live: List<Ter
     val records = live ?: attempt {
         compact.decodeFromJsonElement(Snapshot.serializer(), client.call("terminal.list")).terminals
     }.orEmpty()
+    // A parent on another machine can be named by its core's id.
+    val own = client.hello.core.id
+    val names = if (records.any { r -> r.parent?.let(::coreId)?.let { it != own } == true }) {
+        attempt { coreNames(listMachines(client)) }.orEmpty()
+    } else emptyMap()
     val doomed = addresses.toMutableList()
     var i = 0
     while (i < doomed.size) {
         for (r in records) {
-            val m = machineOf(r.address)
-            val parent = r.parent?.takeIf { it.isNotEmpty() }?.let { if ('/' in it) it else qualify(it, m) }
+            val parent = r.parent?.takeIf { it.isNotEmpty() }?.let { resolveAddress(it, machineOf(r.address), own, names) }
             val kept = !r.labels["herdr.space"].isNullOrEmpty()
             if (r.state == "live" && parent == doomed[i] && !kept && r.address !in doomed) doomed += r.address
         }

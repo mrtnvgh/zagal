@@ -17,14 +17,17 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import kotlin.concurrent.Volatile
+import kotlin.io.encoding.Base64
 
 /** The supported core API generation; a newer one needs an app update. */
 const val GENERATION = 1
@@ -548,3 +551,40 @@ suspend inline fun <reified T> Client.callAs(
     method: String,
     params: JsonObject = JsonObject(emptyMap()),
 ): T = compact.decodeFromJsonElement(call(method, params))
+
+/** What a command said (`machine.exec`). [truncated]: the core kept only part of its output. */
+class ExecResult(val code: Int, val stdout: ByteArray, val stderr: ByteArray, val truncated: Boolean) {
+    val ok: Boolean get() = code == 0
+}
+
+/**
+ * Runs `argv` (no shell) on the machine named `on` (null: the core's own) and
+ * waits for it, `timeoutS` seconds at most. `input` is its stdin; null gives it
+ * none. A failing command is a result; one that can't start or runs out of time
+ * throws.
+ */
+suspend fun Client.exec(
+    argv: List<String>,
+    on: String? = null,
+    cwd: String? = null,
+    input: ByteArray? = null,
+    timeoutS: Int = 30,
+): ExecResult {
+    if (!has("machine.exec")) error("this core can't machine.exec")
+    val r = call("machine.exec", buildJsonObject {
+        put("argv", JsonArray(argv.map(::JsonPrimitive)))
+        put("on", on?.let(::JsonPrimitive) ?: JsonNull)
+        if (cwd != null) put("cwd", cwd)
+        if (input != null) put("input", Base64.encode(input))
+        put("timeout", timeoutS)
+    }, timeoutMs = (timeoutS + 10) * 1000L) as? JsonObject ?: error("machine.exec: no reply")
+    if (r.bool("timed_out") == true) throw RpcError("machine.exec", "command timed out", "timeout")
+    fun bytes(key: String) = Base64.decode(r.string(key) ?: "")
+    return ExecResult(
+        // Killed by a signal: no code.
+        code = r.long("code")?.toInt() ?: -1,
+        stdout = bytes("stdout"),
+        stderr = bytes("stderr"),
+        truncated = r.bool("truncated") == true,
+    )
+}

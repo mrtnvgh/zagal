@@ -75,6 +75,8 @@ data class Machine(
     /** Since when it is not connected, ms. */
     val sinceMs: Long? = null,
     val why: String? = null,
+    /** Its core's id: what other cores call it by. */
+    val id: String = "",
 ) {
     /** Why it isn't connected, as the desktop says it; null when it is. */
     val reason: String?
@@ -108,7 +110,11 @@ data class Terminal(
     val attention: Attention?,
     /** When the word last changed, ms since the epoch (null: unknown). */
     val statusMs: Long?,
-    /** Qualified ids of where it lives, if the layout places it. */
+    /**
+     * Qualified ids of where it lives: where the layout puts it, else where its
+     * labels say (hc-tui's own spaces, which [SessionSnapshot.spaces] doesn't
+     * have); see [placed].
+     */
     val space: String?,
     val tab: String?,
     /** The desktop's `where` label, `<space> / <tab>`. */
@@ -117,6 +123,17 @@ data class Terminal(
     /** Pinned to the top of the agent lists, on every screen (`herdr.pinned`). */
     val pinned: Boolean,
     val record: TerminalRecord,
+    /** The desktop's layout has it, or the terminal it works for. */
+    val placed: Boolean = true,
+    /** Turns it has finished, and how many of them some screen saw (`herdr.seen`; null: none says). */
+    val turn: Long = 0,
+    val seenTurn: Long? = null,
+    /** What herdr-agents says about it. */
+    val facts: AgentFacts? = null,
+    /** Why it needs attention itself. */
+    val alert: AgentAlert? = null,
+    /** It reports a status, or herdr-agents ran it (maybe before: its labels stay on the shell). */
+    val isAgent: Boolean = false,
 )
 
 data class Tab(
@@ -156,8 +173,9 @@ data class SessionSnapshot(
 data class Agent(val state: AgentState?, val seen: Boolean, val since: Long)
 
 @Serializable
-private data class MachineListItem(
+internal data class MachineListItem(
     val name: String,
+    val id: String? = null,
     val state: String = "",
     val host: String? = null,
     val version: String? = null,
@@ -170,12 +188,38 @@ private data class MachineListItem(
 @Serializable
 private data class MachineList(val machines: List<MachineListItem> = emptyList())
 
+internal suspend fun listMachines(client: Client): List<MachineListItem> =
+    compact.decodeFromJsonElement(MachineList.serializer(), client.call("machine.list")).machines
+
+/** Machine names by core id, sandboxes included: agents in them have parents too. */
+internal fun coreNames(machines: List<MachineListItem>): Map<String, String> =
+    machines.mapNotNull { m -> m.id?.ifEmpty { null }?.let { it to m.name } }.toMap()
+
 fun qualify(id: String, machine: String?): String = if (machine.isNullOrEmpty()) id else "$machine/$id"
 
 /** The machine in a qualified address: `beta/t1` → `beta`. */
 fun machineOf(address: String): String? {
     val at = address.lastIndexOf('/')
     return if (at > 0) address.substring(0, at) else null
+}
+
+private val CORE_ID = Regex("^[0-9a-fA-F]{32}$")
+
+/** The core id a raw address starts with (`<32 hex>/t1`), if it does. */
+internal fun coreId(raw: String): String? = raw.substringBefore('/', "").takeIf(CORE_ID::matches)
+
+/**
+ * An address in another terminal's record (its parent) as this core's clients
+ * say it (herdr-agents/src/hc.rs `localize`). A core names a terminal elsewhere
+ * by that core's id, or by a machine's name; only a bare one (`t3`) is on the
+ * record's own machine. An id nobody here knows stays as it is.
+ */
+fun resolveAddress(raw: String, onMachine: String?, ownCoreId: String, machineByCoreId: Map<String, String>): String {
+    if ('/' !in raw) return qualify(raw, onMachine)
+    val id = coreId(raw) ?: return raw
+    val rest = raw.substringAfter('/')
+    if (id == ownCoreId) return rest
+    return machineByCoreId[id]?.let { qualify(rest, it) } ?: raw
 }
 
 /** Terminal addresses in a layout subtree (mirror.rs `Document` nodes), in tree order. */
@@ -201,6 +245,13 @@ fun attentionOf(state: AgentState?, seen: Boolean): Attention? = when {
     state.blocked -> Attention.Blocked
     else -> if (seen) Attention.Idle else Attention.Done
 }
+
+/**
+ * The same with `herdr.seen`, which every screen shares: what finished after
+ * the last turn someone saw is done. Without it, what this phone [seen].
+ */
+fun attentionOf(state: AgentState?, turn: Long, seenTurn: Long?, seen: Boolean): Attention? =
+    attentionOf(state, if (seenTurn != null) turn <= seenTurn else seen)
 
 private val LEADING_SYMBOLS = Regex("""^[^\p{L}\p{N}]+""")
 private val PATH = Regex("""^[~/]|^[A-Za-z]:\\""")
@@ -269,11 +320,17 @@ class Session(private val scope: CoroutineScope, private val clock: () -> Long =
     private var watching: Job? = null
     private var records: List<TerminalRecord> = emptyList()
     private var machines: List<Machine> = emptyList()
+    private var names: Map<String, String> = emptyMap()
 
     // Layout documents by machine ("" for the local core).
     private val docs = mutableMapOf<String, JsonObject>()
     private val agents = mutableMapOf<String, Agent>()
     private var visible = emptySet<String>()
+
+    // `herdr.seen` for what's looked at: the turn each terminal was last raised
+    // for, and the ones the core hasn't confirmed yet.
+    private val raised = mutableMapOf<String, Long>()
+    private val raising = mutableMapOf<String, Long>()
     private var scheduled = false
     private var generation = 0
 
@@ -283,11 +340,44 @@ class Session(private val scope: CoroutineScope, private val clock: () -> Long =
         // Many events arrive together: one snapshot for the batch.
         scope.launch {
             scheduled = false
+            raise(visible)
             _snapshot.value = build()
         }
     }
 
-    private class Place(val space: String, val tab: String)
+    /**
+     * Tells the other screens these were looked at, once a turn: a terminal
+     * someone marks unread while it's on screen here stays unread.
+     */
+    private fun raise(addresses: Collection<String>) {
+        val c = client ?: return
+        if (addresses.isEmpty() || connection != Connection.Connected || !c.has("terminal.label")) return
+        for (r in records) {
+            if (r.address !in addresses || r.state != "live" || effectiveState(r) == null) continue
+            val turn = r.turn
+            if (raised[r.address] == turn) continue
+            raised[r.address] = turn
+            if (turn <= (r.seenTurn ?: -1)) continue
+            raising[r.address] = turn
+            scope.launch {
+                // Its event brings the label; a core that refuses it isn't asked again this turn.
+                if (attempt { setSeen(c, r.address, turn) } != null) delay(1000)
+                else if (c.state.value == ConnectionState.Lost) raised.remove(r.address)
+                if (raising[r.address] == turn) {
+                    raising.remove(r.address)
+                    emit()
+                }
+            }
+        }
+    }
+
+    private class Place(val space: String?, val tab: String?)
+
+    private val TerminalRecord.seenTurn: Long? get() = labels["herdr.seen"]?.toLongOrNull()
+
+    /** A `herdr.space` or `herdr.tab` label, qualified. */
+    private fun TerminalRecord.whereLabel(key: String): String? =
+        labels[key]?.takeIf { it.isNotEmpty() }?.let { qualify(it, machineOf(address)) }
 
     private fun build(): SessionSnapshot {
         val now = clock()
@@ -324,24 +414,25 @@ class Session(private val scope: CoroutineScope, private val clock: () -> Long =
         // Then the labels the desktop puts on terminals it starts but doesn't show yet.
         for (r in live) {
             if (r.address in place) continue
-            val machine = machineOf(r.address)
-            val space = r.labels["herdr.space"]?.takeIf { it.isNotEmpty() }?.let { qualify(it, machine) }
-            val tab = r.labels["herdr.tab"]?.takeIf { it.isNotEmpty() }?.let { qualify(it, machine) }
+            val space = r.whereLabel("herdr.space")
+            val tab = r.whereLabel("herdr.tab")
             if (space != null && tab != null && space in spaceIds && tabSpace[tab] == space) {
                 place[r.address] = Place(space, tab)
             }
         }
 
+        val ownId = client?.hello?.core?.id.orEmpty()
+        val parents = live.mapNotNull { r ->
+            r.parent?.takeIf { it.isNotEmpty() }?.let { r.address to resolveAddress(it, machineOf(r.address), ownId, names) }
+        }.toMap()
+
         // Sub-agents live where their parent does.
-        fun placeOf(address: String): Place? {
-            var cur = address
-            repeat(32) {
-                place[cur]?.let { return it }
-                val parent = byAddress[cur]?.parent
-                if (parent.isNullOrEmpty()) return null
-                cur = qualify(parent, machineOf(cur))
-            }
-            return null
+        fun <T : Any> inherited(address: String, own: (String) -> T?): T? =
+            generateSequence(address) { parents[it] }.take(32).firstNotNullOfOrNull(own)
+
+        // What this layout doesn't have (hc-tui's terminals) is where its labels say.
+        fun labeled(address: String): Place? = byAddress[address]?.let { r ->
+            r.whereLabel("herdr.space")?.let { Place(it, r.whereLabel("herdr.tab")) }
         }
 
         val terminals = live.map { r ->
@@ -350,7 +441,12 @@ class Session(private val scope: CoroutineScope, private val clock: () -> Long =
             val prev = agents[r.address]
             val agent = nextAgent(prev, state, r.address in visible, r.statusMs ?: now)
             if (agent !== prev) agents[r.address] = agent
-            val at = placeOf(r.address)
+            val shownAt = inherited(r.address, place::get)
+            val at = shownAt ?: inherited(r.address, ::labeled)
+            val effective = effectiveState(r)
+            val facts = factsOf(r)
+            // What was just looked at here is seen before the core says so.
+            val seenTurn = listOfNotNull(r.seenTurn, raising[r.address]).maxOrNull()
             val app = status?.app ?: r.records.values.firstOrNull { !it.app.isNullOrEmpty() }?.app
             val foreground = r.foreground
             val shown = programOf(app, foreground?.argv?.takeIf { it.isNotEmpty() } ?: r.argv)
@@ -366,17 +462,24 @@ class Session(private val scope: CoroutineScope, private val clock: () -> Long =
                 detail = detailOf(title, at?.tab?.let(tabName::get), shown),
                 cwd = foreground?.cwd ?: r.cwd,
                 status = state,
-                attention = attentionOf(agent.state, agent.seen),
+                attention = attentionOf(effective, r.turn, seenTurn, agent.seen),
                 statusMs = r.statusMs ?: agent.since.takeIf { it != 0L },
                 space = at?.space,
                 tab = at?.tab,
                 where = r.labels["where"],
-                parent = r.parent?.takeIf { it.isNotEmpty() }?.let { qualify(it, machineOf(r.address)) },
+                parent = parents[r.address],
                 pinned = !r.labels["herdr.pinned"].isNullOrEmpty(),
                 record = r,
+                placed = shownAt != null,
+                turn = r.turn,
+                seenTurn = r.seenTurn,
+                facts = facts,
+                alert = alertOf(r),
+                isAgent = status != null || facts != null || shown.agent,
             )
         }
         agents.keys.retainAll(byAddress.keys)
+        raised.keys.retainAll(byAddress.keys)
 
         val byTab = terminals.groupBy { it.tab }
         val spaces = drafts.map { d ->
@@ -396,7 +499,7 @@ class Session(private val scope: CoroutineScope, private val clock: () -> Long =
             connection = connection,
             lostReason = lostReason,
             core = hello?.let { CoreInfo(it.core.id, it.core.name, it.version) },
-            machines = listOfNotNull(hello?.let { Machine(it.core.name, local = true, state = reachOf(connection)) }) + machines,
+            machines = listOfNotNull(hello?.let { Machine(it.core.name, local = true, state = reachOf(connection), id = it.core.id) }) + machines,
             spaces = spaces,
             terminals = terminals,
         )
@@ -416,10 +519,11 @@ class Session(private val scope: CoroutineScope, private val clock: () -> Long =
 
     private suspend fun readMachines(c: Client) {
         // Lost connection: the state says so.
-        val r = attempt { compact.decodeFromJsonElement(MachineList.serializer(), c.call("machine.list")) } ?: return
+        val list = attempt { listMachines(c) } ?: return
+        names = coreNames(list)
         val before = machines.associate { it.name to it.state }
-        machines = r.machines.filter { !it.temporary }.map {
-            Machine(it.name, false, Reach.of(it.state), it.host, it.version, it.sinceMs, it.why)
+        machines = list.filter { !it.temporary }.map {
+            Machine(it.name, false, Reach.of(it.state), it.host, it.version, it.sinceMs, it.why, it.id.orEmpty())
         }
         emit()
         // A machine that came back may have a different layout now.
@@ -503,18 +607,28 @@ class Session(private val scope: CoroutineScope, private val clock: () -> Long =
         scope.launch { client?.let { readMachines(it) } }
     }
 
-    /** What the person is looking at now: those are seen, and finish as seen. */
+    /**
+     * What the person is looking at now: those are seen, and finish as seen, on
+     * every screen (`herdr.seen`). Nothing while the app isn't in front.
+     */
     fun setVisible(addresses: Collection<String>) {
         val set = addresses.toSet()
         scope.launch {
+            // Opened (again): seen now, even if it was marked unread since.
+            raised.keys.removeAll(set - visible)
             visible = set
             seen(set)
+            raise(set)
         }
     }
 
     fun markSeen(addresses: Collection<String>) {
         val list = addresses.toList()
-        scope.launch { seen(list) }
+        scope.launch {
+            raised.keys.removeAll(list.toSet())
+            seen(list)
+            raise(list)
+        }
     }
 
     private fun seen(addresses: Collection<String>) {

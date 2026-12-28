@@ -13,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotSame
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class EventsTest {
@@ -142,5 +143,19 @@ class EventsTest {
         assertEquals(maxOf(snapshot.seq, seqs.max()), lines.seq)
         // The test terminal was created, titled, killed and removed.
         assertFalse(lines.terminals.any { it.labels["test"] == "webapp-core" })
+    }
+
+    @Test
+    fun recordsSayWhenAndHowTheyRan() {
+        val r = TerminalRecord(obj(
+            """{"address":"t1","turn":7,"created_ms":1,"finished_ms":2,"pid":9,"reason":"signaled","signal":15,"reported":true,
+                "labels":{"a":"b"},"status":{"state":"idle"},"records":{"x":{"state":"blocked"}}}""",
+        ))
+        assertEquals(listOf<Any?>(7L, 1L, 2L, 9L, "signaled", "15", true), listOf(r.turn, r.createdMs, r.finishedMs, r.pid, r.reason, r.signal, r.reported))
+        assertSame(r.labels, r.labels, "decoded once")
+        assertSame(r.status, r.status)
+        assertSame(r.records, r.records)
+        val none = TerminalRecord(obj("""{"address":"t1","finished_ms":null,"signal":null}"""))
+        assertEquals(listOf<Any?>(0L, null, null, null, null, null, false), listOf(none.turn, none.createdMs, none.finishedMs, none.pid, none.reason, none.signal, none.reported))
     }
 }

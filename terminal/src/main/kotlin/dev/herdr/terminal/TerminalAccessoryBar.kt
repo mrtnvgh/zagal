@@ -15,11 +15,12 @@ import android.widget.TextView
 
 /**
  * Two fixed rows of extra keys above the soft keyboard, Termux's default set
- * plus paste and enter:
+ * plus Shift+Tab (how agents switch modes), paste and enter:
  *
- *   ESC  /    -    HOME  ↑  END  PGUP  PASTE
- *   TAB  CTRL ALT  ←     ↓  →    PGDN  ENTER
+ *   ESC  ⇧TAB  /    -    HOME  ↑  END  PGUP  PASTE
+ *   TAB        CTRL ALT  ←     ↓  →    PGDN  ENTER
  *
+ * The arrows and PGUP/PGDN repeat while held ([KeyRepeat]).
  * Every key fits on screen (no scrolling). Keys go through ghostty's encoder,
  * so arrows and HOME/END follow the program's keyboard modes. CTRL/ALT are
  * sticky: a tap arms them for the next key, a quick double tap locks them
@@ -27,9 +28,13 @@ import android.widget.TextView
  * ([setColors]).
  */
 internal class TerminalAccessoryBar(context: Context) : LinearLayout(context) {
-  var onKey: ((keyCode: Int) -> Unit)? = null
+  /** A key, with the KeyEvent meta bits that are part of it (Shift for ⇧TAB; the sticky ones aren't here). */
+  var onKey: ((keyCode: Int, metaState: Int) -> Unit)? = null
   var onText: ((text: String) -> Unit)? = null
   var onPaste: (() -> Unit)? = null
+
+  /** CTRL or ALT was tapped; called before it lights up (or goes out). */
+  var onModifier: (() -> Unit)? = null
 
   private enum class Activation { INACTIVE, ARMED, LOCKED }
 
@@ -43,6 +48,7 @@ internal class TerminalAccessoryBar(context: Context) : LinearLayout(context) {
     val button = text(label) { tap() }
 
     private fun tap() {
+      onModifier?.invoke()
       val now = SystemClock.uptimeMillis()
       state = when (state) {
         Activation.INACTIVE -> Activation.ARMED
@@ -72,24 +78,27 @@ internal class TerminalAccessoryBar(context: Context) : LinearLayout(context) {
     val pad = dp(PADDING_DP)
     setPadding(pad, pad, pad, pad)
     row(
-      text("ESC") { onKey?.invoke(KeyEvent.KEYCODE_ESCAPE) },
+      key("ESC", KeyEvent.KEYCODE_ESCAPE),
+      key("⇧TAB", KeyEvent.KEYCODE_TAB, KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON)
+        .apply { contentDescription = "Shift Tab" },
       text("/") { onText?.invoke("/") },
       text("-") { onText?.invoke("-") },
-      text("HOME") { onKey?.invoke(KeyEvent.KEYCODE_MOVE_HOME) },
-      text("↑") { onKey?.invoke(KeyEvent.KEYCODE_DPAD_UP) },
-      text("END") { onKey?.invoke(KeyEvent.KEYCODE_MOVE_END) },
-      text("PGUP") { onKey?.invoke(KeyEvent.KEYCODE_PAGE_UP) },
+      key("HOME", KeyEvent.KEYCODE_MOVE_HOME),
+      key("↑", KeyEvent.KEYCODE_DPAD_UP, repeats = true),
+      key("END", KeyEvent.KEYCODE_MOVE_END),
+      key("PGUP", KeyEvent.KEYCODE_PAGE_UP, repeats = true),
       text("PASTE") { onPaste?.invoke() },
     )
     row(
-      text("TAB") { onKey?.invoke(KeyEvent.KEYCODE_TAB) },
+      // Two keys wide, so the arrows line up.
+      key("TAB", KeyEvent.KEYCODE_TAB).apply { units = 2f },
       ctrl.button,
       alt.button,
-      text("←") { onKey?.invoke(KeyEvent.KEYCODE_DPAD_LEFT) },
-      text("↓") { onKey?.invoke(KeyEvent.KEYCODE_DPAD_DOWN) },
-      text("→") { onKey?.invoke(KeyEvent.KEYCODE_DPAD_RIGHT) },
-      text("PGDN") { onKey?.invoke(KeyEvent.KEYCODE_PAGE_DOWN) },
-      text("ENTER") { onKey?.invoke(KeyEvent.KEYCODE_ENTER) },
+      key("←", KeyEvent.KEYCODE_DPAD_LEFT, repeats = true),
+      key("↓", KeyEvent.KEYCODE_DPAD_DOWN, repeats = true),
+      key("→", KeyEvent.KEYCODE_DPAD_RIGHT, repeats = true),
+      key("PGDN", KeyEvent.KEYCODE_PAGE_DOWN, repeats = true),
+      key("ENTER", KeyEvent.KEYCODE_ENTER),
     )
     applyColors()
   }
@@ -140,11 +149,18 @@ internal class TerminalAccessoryBar(context: Context) : LinearLayout(context) {
     return key
   }
 
+  /** A key of the keyboard's; [repeats] while held. */
+  private fun key(label: String, keyCode: Int, metaState: Int = 0, repeats: Boolean = false): KeyButton {
+    val key = text(label) { onKey?.invoke(keyCode, metaState) }
+    if (repeats) KeyRepeat.on(key) { onKey?.invoke(keyCode, metaState) }
+    return key
+  }
+
   private fun row(vararg buttons: KeyButton) {
     val row = LinearLayout(context).apply { orientation = HORIZONTAL }
     val gap = dp(GAP_DP)
     for ((i, key) in buttons.withIndex()) {
-      val params = LayoutParams(0, dp(KEY_HEIGHT_DP), 1f)
+      val params = LayoutParams(0, dp(KEY_HEIGHT_DP), key.units)
       if (i > 0) params.marginStart = gap
       row.addView(key, params)
     }
@@ -157,6 +173,8 @@ internal class TerminalAccessoryBar(context: Context) : LinearLayout(context) {
 
   /** Rounded key; locked modifiers draw a bar under the label. */
   private class KeyButton(context: Context) : TextView(context) {
+    /** Its width, in keys. */
+    var units = 1f
     private var locked = false
     private val lockPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val lockRect = RectF()
@@ -203,6 +221,6 @@ internal class TerminalAccessoryBar(context: Context) : LinearLayout(context) {
     const val GAP_DP = 4f
     const val PADDING_DP = 4f
     const val DOUBLE_TAP_MS = 300L
-    const val KEY_TEXT_SIZE_SP = 12f
+    const val KEY_TEXT_SIZE_SP = 11f
   }
 }

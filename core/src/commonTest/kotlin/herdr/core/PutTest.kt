@@ -47,4 +47,31 @@ class PutTest {
         assertEquals("\"C:\\Users\\dev\\App Data\\a.png\" ", pasted(listOf("C:\\Users\\dev\\App Data\\a.png")))
         assertEquals("C:\\Users\\dev\\a.png ", pasted(listOf("C:\\Users\\dev\\a.png")))
     }
+
+    @Test
+    fun aNameCantCarryLineBreaksOrEscapes() = runTest {
+        assertEquals("shot.png", safeName("shot.png"))
+        assertEquals("arm -rf ~.png", safeName("a\r\nrm -rf ~\u0000.png"))
+        assertEquals("a[201~b.png", safeName("a\u001b[201~b\u007f\u0085.png\t"))
+        assertEquals("Ünïcode ☕.png", safeName("Ünïcode ☕.png"))
+        assertEquals("file", safeName("\n\r "))
+
+        var asked: JsonObject? = null
+        val core = FakeCore(this, mutableMapOf("terminal.put" to { p ->
+            asked = p
+            buildJsonObject { put("path", "/put/x") }
+        }))
+        val client = connect(core.duplex, dispatcher = StandardTestDispatcher(testScheduler))
+        put(client, "t3", "x\ntouch pwned\n.png", byteArrayOf(1))
+        assertEquals("xtouch pwned.png", asked!!.string("name"))
+    }
+
+    @Test
+    fun aPastedPathNeverRunsAnything() {
+        assertEquals("/tmp/atouch\\ pwned ", pasted(listOf("/tmp/a\ntouch pwned\r")))
+        assertEquals("/tmp/\\$\\(id\\)\\`id\\`\\;.png ", pasted(listOf("/tmp/$(id)`id`;.png")))
+        assertEquals("\"C:\\a & calc.png\" ", pasted(listOf("C:\\a\" & calc.png\n")))
+        assertEquals("\"C:\\`$(calc).png\" ", pasted(listOf("C:\\$(calc).png")), "PowerShell reads $() in quotes")
+        assertEquals("\"C:\\a`\u201D;calc.png\" ", pasted(listOf("C:\\a\u201D;calc.png")), "and ends them at a curly one")
+    }
 }

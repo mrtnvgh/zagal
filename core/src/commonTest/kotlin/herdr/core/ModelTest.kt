@@ -3,7 +3,9 @@ package herdr.core
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -193,5 +195,216 @@ class ModelTest {
         assertTrue(s.terminals.isNotEmpty(), "what we knew stays on screen")
         session.dispose()
         advanceUntilIdle()
+    }
+
+    private val own = "27fefd05d1205886a8cedc87e4d640c5"
+    private val betaId = "89fd402c405927399b6d7af2a1cd42b6"
+
+    @Test
+    fun parentsAreAddressedAsTheirOwnRecordsAre() {
+        val names = mapOf(betaId to "beta")
+        fun at(raw: String, on: String?) = resolveAddress(raw, on, own, names)
+        assertEquals("t3", at("t3", null))
+        assertEquals("beta/t3", at("t3", "beta"))
+        assertEquals("beta/t3", at("beta/t3", "beta"), "never beta/beta/t3")
+        assertEquals("beta/t3", at("beta/t3", "gamma"))
+        assertEquals("t3", at("$own/t3", "beta"), "ours, from afar")
+        assertEquals("beta/t3", at("$betaId/t3", null))
+        assertEquals("beta/t3", at("$betaId/t3", "gamma"))
+        val unknown = "${"a".repeat(32)}/t3"
+        assertEquals(unknown, at(unknown, "beta"))
+        assertEquals("t3", resolveAddress("t3", null, "", emptyMap()))
+    }
+
+    // labels.md: Showing an agent.
+    @Test
+    fun aSharedSeenTurnDecidesOverThisPhone() {
+        assertEquals(Attention.Blocked, attentionOf(AgentState.Error, 3, 3, true))
+        assertEquals(Attention.Working, attentionOf(AgentState.Working, 3, 1, true))
+        assertEquals(Attention.Done, attentionOf(AgentState.Idle, 3, 2, true))
+        assertEquals(Attention.Idle, attentionOf(AgentState.Done, 3, 3, false))
+        assertEquals(Attention.Idle, attentionOf(AgentState.Idle, 3, null, true), "no label: this phone's own")
+        assertEquals(Attention.Done, attentionOf(AgentState.Idle, 3, null, false))
+        assertNull(attentionOf(null, 3, 0, false), "a shell says nothing")
+    }
+
+    /** A core with these terminals, the session on it, and what it labels. */
+    private inner class Rig(scope: TestScope, terminals: List<String>, label: Handler? = null, docs: JsonObject? = null) {
+        val labeled = mutableListOf<Pair<String, String?>>()
+        private var seq = 0L
+        val core: FakeCore = FakeCore(scope, mutableMapOf(
+            "events.subscribe" to { _ ->
+                compact.parseToJsonElement("""{"channel":1,"seq":0,"terminals":[${terminals.joinToString()}]}""")
+            },
+            "machine.list" to { _ ->
+                compact.parseToJsonElement("""{"machines":[{"name":"beta","id":"$betaId","state":"connected"}]}""")
+            },
+            "doc.get" to { p ->
+                buildJsonObject {
+                    put("version", 1)
+                    put("value", docs?.takeIf { p.string("on") == null } ?: JsonNull)
+                }
+            },
+            "terminal.label" to (label ?: { p ->
+                val address = p.string("terminal")!!
+                val labels = p["labels"]!!.jsonObject
+                labeled += address to labels.string("herdr.seen")
+                event("labels", address, """{"labels":$labels}""")
+                JsonObject(emptyMap())
+            }),
+        ), FAKE_HELLO.copy(core = CoreId(own, "alpha")))
+        val session = Session(CoroutineScope(StandardTestDispatcher(scope.testScheduler)))
+
+        fun event(type: String, terminal: String, data: String) = core.send(
+            1,
+            Frame.DATA,
+            """{"method":"event","params":{"seq":${++seq},"type":"$type","terminal":"$terminal","data":$data}}""" + "\n",
+        )
+
+        operator fun get(address: String) = session.snapshot.value.terminals.first { it.address == address }
+    }
+
+    private suspend fun TestScope.rig(vararg terminals: String, label: Handler? = null, docs: JsonObject? = null): Rig {
+        val rig = Rig(this, terminals.toList(), label, docs)
+        rig.session.use(connect(rig.core.duplex, dispatcher = StandardTestDispatcher(testScheduler)))
+        advanceUntilIdle()
+        return rig
+    }
+
+    private fun terminal(address: String, rest: String = "") =
+        """{"address":"$address","state":"live"${if (rest.isEmpty()) "" else ",$rest"}}"""
+
+    private val idle = """"status":{"state":"idle","app":"claude-code"}"""
+
+    @Test
+    fun lookingRaisesTheSharedSeenTurnOnceATurn() = runTest {
+        val rig = rig(
+            terminal("t1", """$idle,"turn":3,"labels":{"herdr.seen":"2"}"""),
+            terminal("t2", """$idle,"turn":3"""),
+            terminal("t3", """"turn":0"""),
+        )
+        assertEquals(Attention.Done, rig["t1"].attention)
+        assertEquals(listOf(3L, 2L), listOf(rig["t1"].turn, rig["t1"].seenTurn))
+        assertEquals(emptyList(), rig.labeled, "nobody looked")
+
+        rig.session.setVisible(listOf("t1", "t3"))
+        runCurrent()
+        assertEquals(Attention.Idle, rig["t1"].attention, "seen at once")
+        advanceUntilIdle()
+        assertEquals(listOf<Pair<String, String?>>("t1" to "3"), rig.labeled, "a shell has nothing to see")
+        rig.session.setVisible(listOf("t1", "t3"))
+        rig.event("title", "t1", """{"title":"x"}""")
+        advanceUntilIdle()
+        assertEquals(1, rig.labeled.size, "once")
+
+        // Marked unread elsewhere while on screen here: it stays so.
+        rig.event("labels", "t1", """{"labels":{"herdr.seen":"2"}}""")
+        advanceUntilIdle()
+        assertEquals(1, rig.labeled.size)
+        assertEquals(Attention.Done, rig["t1"].attention)
+
+        // The next turn ends in front of you.
+        rig.event("status", "t1", """{"status":{"state":"working"},"records":{},"reported":true}""")
+        rig.event("status", "t1", """{"status":{"state":"idle"},"records":{},"reported":true}""")
+        rig.event("turn", "t1", """{"turn":4}""")
+        advanceUntilIdle()
+        assertEquals("t1" to "4", rig.labeled.last())
+        assertEquals(2, rig.labeled.size)
+        assertEquals(Attention.Idle, rig["t1"].attention)
+
+        // Marked unread, then opened again: read.
+        rig.event("labels", "t1", """{"labels":{"herdr.seen":"3"}}""")
+        advanceUntilIdle()
+        rig.session.setVisible(emptyList())
+        advanceUntilIdle()
+        assertEquals(Attention.Done, rig["t1"].attention)
+        rig.session.setVisible(listOf("t1"))
+        advanceUntilIdle()
+        assertEquals(3, rig.labeled.size)
+        assertEquals(Attention.Idle, rig["t1"].attention)
+
+        // Without a label it joins; it was seen, so nothing changes on screen.
+        rig.session.markSeen(listOf("t2"))
+        advanceUntilIdle()
+        assertEquals("t2" to "3", rig.labeled.last())
+        assertEquals(Attention.Idle, rig["t2"].attention)
+    }
+
+    @Test
+    fun aTurnSeenElsewhereThenMarkedUnreadIsNotRaisedByAScreenAlreadyOnIt() = runTest {
+        val rig = rig(terminal("t1", """$idle,"turn":3,"labels":{"herdr.seen":"3"}"""))
+        rig.session.setVisible(listOf("t1"))
+        advanceUntilIdle()
+        rig.event("labels", "t1", """{"labels":{"herdr.seen":"2"}}""")
+        advanceUntilIdle()
+        assertEquals(emptyList(), rig.labeled)
+        assertEquals(Attention.Done, rig["t1"].attention)
+    }
+
+    @Test
+    fun aCoreThatRefusesTheLabelIsNotAskedAgainThisTurn() = runTest {
+        var asked = 0
+        val rig = rig(
+            terminal("t1", """$idle,"turn":3,"labels":{"herdr.seen":"1"}"""),
+            label = { _ -> asked++; throw fault("unavailable") },
+        )
+        rig.session.setVisible(listOf("t1"))
+        advanceUntilIdle()
+        rig.event("title", "t1", """{"title":"x"}""")
+        advanceUntilIdle()
+        assertEquals(1, asked)
+        assertEquals(Attention.Done, rig["t1"].attention, "as the other screens show it")
+    }
+
+    @Test
+    fun terminalsOutsideTheDesktopsLayoutAreAllThere() = runTest {
+        val layout = compact.parseToJsonElement(
+            """{"spaces":[{"id":"sp1","name":"app","tabs":[{"id":"tb1","root":{"content":{"terminal":"t1"}}}]}]}""",
+        ).jsonObject
+        val rig = rig(
+            terminal("t1", idle),
+            // hc-tui's own space, which the desktop's layout doesn't have.
+            terminal("t2", """$idle,"labels":{"herdr.space":"work","herdr.tab":"tab1","agents.harness":"claude"}"""),
+            // Never in any space.
+            terminal("t3", """"status":{"state":"working"},"labels":{"agents.role":"scout","agents.lead":"s"}"""),
+            // Work for them, on another machine.
+            terminal("beta/t4", """"parent":"$own/t1""""),
+            terminal("beta/t5", """"parent":"$own/t2""""),
+            terminal("beta/t6", """"parent":"beta/t5""""),
+            terminal("t7", """"parent":"$betaId/t6""""),
+            terminal("t8", """"argv":["fish"]"""),
+            docs = layout,
+        )
+        fun where(a: String) = rig[a].let { listOf(it.space, it.tab, it.placed) }
+        assertEquals(listOf<Any?>("sp1", "tb1", true), where("t1"))
+        assertEquals(listOf<Any?>("work", "tab1", false), where("t2"))
+        assertEquals(listOf<Any?>(null, null, false), where("t3"))
+        assertEquals(listOf<Any?>("sp1", "tb1", true), where("beta/t4"))
+        assertEquals(listOf<Any?>("work", "tab1", false), where("t7"), "all the way up")
+        assertEquals(listOf("t1", "t2", "beta/t5", "beta/t6"), listOf("beta/t4", "beta/t5", "beta/t6", "t7").map { rig[it].parent })
+        assertEquals("claude", rig["t2"].facts?.harness)
+        assertEquals(Attention.Idle, rig["t2"].attention)
+        assertEquals(Attention.Working, rig["t3"].attention)
+        assertEquals("scout", rig["t3"].facts?.role)
+        assertEquals(listOf(true, true, true, false), listOf("t1", "t2", "t3", "t8").map { rig[it].isAgent })
+        assertEquals(listOf("app"), rig.session.snapshot.value.spaces.map { it.name })
+        assertEquals(listOf(own, betaId), rig.session.snapshot.value.machines.map { it.id })
+    }
+
+    @Test
+    fun aQuestionOrADialogOfItsOwnBlocks() = runTest {
+        val asks = """"labels":{"agents.question":"q1","agents.pid":"9","agents.session":"s","herdr.seen":"0"}"""
+        val rig = rig(
+            terminal("t1", """$idle,$asks"""),
+            terminal("t2", """"records":{"startup/trust":{"state":"blocked","kind":"permission"}}"""),
+        )
+        assertEquals(listOf(Attention.Blocked, Attention.Blocked), listOf(rig["t1"].attention, rig["t2"].attention))
+        assertEquals(listOf("Ask", "trust"), listOf(rig["t1"].alert?.label, rig["t2"].alert?.label))
+        assertEquals(AgentState.Idle, rig["t1"].status, "still the program's own word")
+        assertEquals("q1", rig["t1"].facts?.question)
+        rig.event("labels", "t1", """{"labels":{"agents.question":"q1","agents.answered":"q1","agents.pid":"9","agents.session":"s"}}""")
+        advanceUntilIdle()
+        assertEquals(Attention.Idle, rig["t1"].attention)
+        assertNull(rig["t1"].alert)
     }
 }

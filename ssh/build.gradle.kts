@@ -16,6 +16,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    // android.util.Base64 and Log, on the JVM: Robolectric.
+    testOptions.unitTests.isIncludeAndroidResources = true
 }
 
 dependencies {
@@ -23,4 +25,7 @@ dependencies {
     implementation(libs.jsch)
     implementation(libs.bouncycastle)
     implementation(libs.kotlinx.coroutines.android)
+    testImplementation(kotlin("test-junit"))
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
 }

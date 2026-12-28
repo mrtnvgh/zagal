@@ -75,4 +75,52 @@ class ThemeTest {
             )
         }
     }
+
+    // dotfiles kanagawa.json, the desktop's own file.
+    @Test
+    fun kanagawaIsTheDesktopsFile() {
+        val t = resolve(PRESETS.getValue("kanagawa"))
+        val colors = mapOf(
+            "background" to "#1f1f28",
+            "terminal_foreground" to "#dcd7ba",
+            "foreground" to "#dcd7ba",
+            "canvas" to "#16161d",
+            "chrome" to "#181820",
+            "surface" to "#22222d",
+            "popover" to "#242430",
+            "hover" to "#2a2a37",
+            "raised" to "#323241",
+            "selected" to "#363646",
+            "border" to "#363646",
+            "input" to "#54546d",
+            "muted" to "#a6a28c",
+            "dim" to "#727169",
+            "accent" to "#7e9cd8",
+            "accent_foreground" to "#16161d",
+            "solid" to "#dcd7ba",
+            "solid_foreground" to "#16161d",
+            "selection" to "#2d4f67",
+            "working" to "#e6c384",
+            "blocked" to "#e46876",
+            "done" to "#98bb6c",
+            "idle" to "#727169",
+            "unknown" to "#727169",
+        )
+        assertEquals(colors, colors.mapValues { t.hex(it.key) })
+        val ansi = listOf(
+            "#16161d", "#c34043", "#76946a", "#c0a36e", "#7e9cd8", "#957fb8", "#6a9589", "#c8c093",
+            "#727169", "#e82424", "#98bb6c", "#e6c384", "#7fb4ca", "#938aa9", "#7aa89f", "#dcd7ba",
+        )
+        assertEquals(ansi, List(16) { t.hex("ansi$it") })
+        assertEquals("#c8c093", t.hex("cursor"))
+        assertEquals("kanagawa", PRESET_NAMES.last())
+    }
+
+    @Test
+    fun aPalettesOwnOverridesApplyUnlessOthersAreGiven() {
+        val p = PRESETS.getValue("graphite").copy(overrides = mapOf("accent" to "#123456"))
+        assertEquals("#123456", resolve(p).hex("accent"))
+        assertEquals("#96b2d7", resolve(p, emptyMap()).hex("accent"))
+        assertEquals(emptyMap(), PRESETS.getValue("graphite").overrides)
+    }
 }

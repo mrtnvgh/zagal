@@ -7,15 +7,6 @@
 
 package herdr.core
 
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import kotlin.io.encoding.Base64
-
 // mods.rs `EXEC_LIMIT`: seconds a command may run.
 private const val LIMIT = 30
 
@@ -97,9 +88,9 @@ fun spaceOf(path: String, all: List<Checkout>, machine: String?, spaces: List<Sp
  * PowerShell's (Windows), slashes forward.
  */
 suspend fun homeOf(client: Client, machine: String?): String {
-    var r = attempt { exec(client, machine, listOf("sh", "-c", "printf %s \"\$HOME\""), null) }
+    var r = attempt { runOn(client, machine, listOf("sh", "-c", "printf %s \"\$HOME\""), null) }
     if (r == null || r.code != 0 || r.out.isBlank()) {
-        r = exec(client, machine, listOf("powershell.exe", "-NoProfile", "-Command", "[Console]::Write(\$HOME)"), null)
+        r = runOn(client, machine, listOf("powershell.exe", "-NoProfile", "-Command", "[Console]::Write(\$HOME)"), null)
     }
     if (r.code != 0 || r.out.isBlank()) error("Could not find the remote home folder.")
     return r.out.trim().replace('\\', '/')
@@ -238,23 +229,15 @@ internal class Ran(val code: Int, val out: String, val err: String) {
 
 // main.js `git`: output trimmed.
 internal suspend fun git(client: Client, machine: String?, cwd: String, vararg args: String): Ran =
-    exec(client, machine, listOf("git") + args, cwd).let { Ran(it.code, it.out.trim(), it.err.trim()) }
+    runOn(client, machine, listOf("git") + args, cwd).let { Ran(it.code, it.out.trim(), it.err.trim()) }
 
-/**
- * `exec(argv[0], rest, {cwd, on})` (mods.rs `run_remote`): `machine.exec`
- * with the desktop's limit. Throws when it can't start or runs out of time.
- */
-private suspend fun exec(client: Client, machine: String?, argv: List<String>, cwd: String?): Ran {
-    if (!client.has("machine.exec")) error("this core can't machine.exec")
-    val r = client.call("machine.exec", buildJsonObject {
-        put("argv", JsonArray(argv.map(::JsonPrimitive)))
-        put("on", machine?.let(::JsonPrimitive) ?: JsonNull)
-        if (cwd != null) put("cwd", cwd)
-        put("timeout", LIMIT)
-    }, timeoutMs = (LIMIT + 10) * 1000L) as? JsonObject ?: error("machine.exec: no reply")
-    if ((r["timed_out"] as? JsonPrimitive)?.booleanOrNull == true) {
+/** `exec(argv[0], rest, {cwd, on})` with the desktop's limit, its output as text. */
+private suspend fun runOn(client: Client, machine: String?, argv: List<String>, cwd: String?): Ran {
+    val r = try {
+        client.exec(argv, on = machine, cwd = cwd, timeoutS = LIMIT)
+    } catch (e: RpcError) {
+        if (e.kind != "timeout") throw e
         error("${argv[0]} took longer than $LIMIT s${machine?.let { " on $it" } ?: ""} and was stopped")
     }
-    fun text(key: String) = Base64.decode(r.string(key) ?: "").decodeToString()
-    return Ran(r.long("code")?.toInt() ?: -1, text("stdout"), text("stderr"))
+    return Ran(r.code, r.stdout.decodeToString(), r.stderr.decodeToString())
 }

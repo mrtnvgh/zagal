@@ -14,6 +14,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.longOrNull
 
@@ -42,24 +43,39 @@ data class Foreground(
  * A terminal as the core describes it (`Terminal` in `rpc.discover`). The JSON
  * is kept whole so fields the phone doesn't read pass through; the ones it
  * does read are typed below. Records are replaced, never mutated: the model
- * compares them by identity.
+ * compares them by identity, and what takes decoding is decoded once.
  */
 @Serializable(with = TerminalRecord.Serializer::class)
 class TerminalRecord(val json: JsonObject) {
     val address: String get() = json.string("address") ?: ""
     val state: String get() = json.string("state") ?: ""
-    val argv: List<String> get() = json.decode("argv") ?: emptyList()
+    val argv: List<String> by once { json.decode("argv") ?: emptyList() }
     val cwd: String get() = json.string("cwd") ?: ""
-    val labels: Map<String, String> get() = json.decode("labels") ?: emptyMap()
+    val labels: Map<String, String> by once { json.decode("labels") ?: emptyMap() }
     val cols: Int get() = json.long("cols")?.toInt() ?: 0
     val rows: Int get() = json.long("rows")?.toInt() ?: 0
     val name: String? get() = json.string("name")
     val title: String? get() = json.string("title")
-    val status: Status? get() = json.decode("status")
+    val status: Status? by once { json.decode("status") }
     val statusMs: Long? get() = json.long("status_ms")
-    val records: Map<String, Status> get() = json.decode("records") ?: emptyMap()
-    val foreground: Foreground? get() = json.decode("foreground")
+    val records: Map<String, Status> by once { json.decode("records") ?: emptyMap() }
+    val foreground: Foreground? by once { json.decode("foreground") }
+
+    /** As the core wrote it, maybe with a raw core id: see [resolveAddress]. */
     val parent: String? get() = json.string("parent")
+
+    /** Turns it has finished: the core counts one whenever it leaves `working`. */
+    val turn: Long get() = json.long("turn") ?: 0
+    val createdMs: Long? get() = json.long("created_ms")
+    val finishedMs: Long? get() = json.long("finished_ms")
+    val pid: Long? get() = json.long("pid")
+
+    /** Why it ended (`exited`, `killed`), and the signal that ended it (the core sends its number). */
+    val reason: String? get() = json.string("reason")
+    val signal: String? get() = (json["signal"] as? JsonPrimitive)?.contentOrNull
+
+    /** Its program has reported a status (OSC 7501) at some point. */
+    val reported: Boolean get() = json.bool("reported") ?: false
 
     override fun equals(other: Any?) = other is TerminalRecord && other.json == json
     override fun hashCode() = json.hashCode()
@@ -73,6 +89,9 @@ class TerminalRecord(val json: JsonObject) {
             encoder.encodeSerializableValue(JsonObject.serializer(), value.json)
     }
 }
+
+// Threads may both decode it; the results are equal.
+private fun <T> once(decode: () -> T): Lazy<T> = lazy(LazyThreadSafetyMode.PUBLICATION, decode)
 
 /** `events.subscribe`'s reply. */
 @Serializable

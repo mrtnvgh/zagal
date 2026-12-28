@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -66,6 +67,7 @@ class LayoutTest {
                 put("labels", buildJsonObject {
                     put("herdr.space", expo)
                     put("herdr.tab", r.tab)
+                    put("herdr.seen", "0")
                 })
                 put("on", JsonNull)
                 put("keep", true)
@@ -137,6 +139,7 @@ class LayoutTest {
             buildJsonObject {
                 put("herdr.space", r.space)
                 put("herdr.tab", r.tab)
+                put("herdr.seen", "0")
             },
             herdr.runs[0]["labels"],
         )
@@ -188,6 +191,7 @@ class LayoutTest {
             buildJsonObject {
                 put("herdr.space", "spcae1915e68e0da788a1f79297633b3c1")
                 put("herdr.tab", local)
+                put("herdr.seen", "0")
             },
             herdr.runs[0]["labels"],
         )
@@ -443,5 +447,40 @@ class LayoutTest {
             labeled.map { it["labels"]!!.jsonObject.string("herdr.pinned") },
         )
         assertEquals(listOf("beta/t7", "beta/t7"), labeled.map { it.string("terminal") })
+    }
+
+    @Test
+    fun lookingAtATerminalLabelsItWithItsTurn() = runTest {
+        val (herdr, client) = setup()
+        val labeled = mutableListOf<JsonObject>()
+        herdr.handlers["terminal.label"] = { p -> labeled += p; JsonObject(emptyMap()) }
+        setSeen(client, "beta/t7", 12)
+        assertEquals("beta/t7", labeled.single().string("terminal"))
+        assertEquals(mapOf("herdr.seen" to "12"), labeled.single()["labels"]!!.jsonObject.mapValues { it.value.jsonPrimitive.content })
+    }
+
+    @Test
+    fun closingEndsSubAgentsOnOtherMachinesWhateverTheirParentIsCalled() = runTest {
+        val betaId = "89fd402c405927399b6d7af2a1cd42b6"
+        val own = "27fefd05d1205886a8cedc87e4d640c5"
+        val herdr = FakeHerdr(
+            mapOf("" to localDoc, "beta" to beta),
+            live = listOf(
+                live("t13", null),
+                live("beta/t1", null),
+                live("beta/t9", "t1"), // bare: beta's own t1
+                live("beta/t10", "beta/t9"), // already said our way
+                live("t50", "$betaId/t10"), // by the core's id
+                live("beta/t11", "$own/t50"), // by ours
+                live("t51", "t1"), // our t1, another terminal
+                live("gamma/t9", "t9"),
+                live("t52", "${"0".repeat(32)}/t1"), // nobody we know
+            ),
+        )
+        herdr.handlers["machine.list"] = { _ -> docs["machines"]!! }
+        val hello = FAKE_HELLO.copy(core = CoreId(own, "alpha"))
+        val client = connect(FakeCore(this, herdr.handlers, hello).duplex, dispatcher = StandardTestDispatcher(testScheduler))
+        val r = closeSpace(client, "beta", "beta/spcae1915e68e0da788a1f79297633b3c1")
+        assertEquals(listOf("beta/t1", "beta/t4", "beta/t9", "beta/t10", "t50", "beta/t11"), r.terminals)
     }
 }

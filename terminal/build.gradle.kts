@@ -61,7 +61,9 @@ val zigBuilds = ZIG_TARGETS.map { (abi, target) ->
         doFirst { environment("ANDROID_NDK_HOME", ndk.get().asFile.absolutePath) }
         commandLine(
             System.getenv("ZIG") ?: "zig", "build",
-            "-Dtarget=$target", "-Doptimize=ReleaseFast",
+            // Safe: what it parses is whatever a remote program prints, so bounds and
+            // overflow stay checked, and a bug is a crash rather than corrupted memory.
+            "-Dtarget=$target", "-Doptimize=ReleaseSafe",
             "--prefix", layout.buildDirectory.dir("zig-out/$abi").get().asFile.absolutePath,
             "--prefix-lib-dir", out.get().asFile.absolutePath,
             "--cache-dir", cache.get().asFile.absolutePath,

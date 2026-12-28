@@ -19,6 +19,8 @@ data class Palette(
      * them from ansi (yellow, red, blue).
      */
     val status: List<Int>? = null,
+    /** Named colors [resolve] uses as they are, `#rrggbb[aa]` (a theme file's `colors`). */
+    val overrides: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -88,6 +90,43 @@ val PRESETS: Map<String, Palette> = linkedMapOf(
             0xd1242f, 0x1f883d, 0x9a6700, 0x0969da, 0x8250df, 0x1b7c83, 0x111214,
         ),
     ),
+    // Kanagawa Wave: a theme file (kanagawa.json), so it names its panel colors itself.
+    "kanagawa" to Palette(
+        background = 0x1f1f28,
+        foreground = 0xdcd7ba,
+        selection = 0x2d4f67,
+        cursor = 0xc8c093,
+        ansi = listOf(
+            0x16161d, 0xc34043, 0x76946a, 0xc0a36e, 0x7e9cd8, 0x957fb8, 0x6a9589, 0xc8c093, 0x727169,
+            0xe82424, 0x98bb6c, 0xe6c384, 0x7fb4ca, 0x938aa9, 0x7aa89f, 0xdcd7ba,
+        ),
+        overrides = mapOf(
+            "background" to "#1f1f28",
+            "terminal_foreground" to "#dcd7ba",
+            "foreground" to "#dcd7ba",
+            "canvas" to "#16161d",
+            "chrome" to "#181820",
+            "surface" to "#22222d",
+            "popover" to "#242430",
+            "hover" to "#2a2a37",
+            "raised" to "#323241",
+            "selected" to "#363646",
+            "border" to "#363646",
+            "input" to "#54546d",
+            "muted" to "#a6a28c",
+            "dim" to "#727169",
+            "accent" to "#7e9cd8",
+            "accent_foreground" to "#16161d",
+            "solid" to "#dcd7ba",
+            "solid_foreground" to "#16161d",
+            "selection" to "#2d4f67",
+            "working" to "#e6c384",
+            "blocked" to "#e46876",
+            "done" to "#98bb6c",
+            "idle" to "#727169",
+            "unknown" to "#727169",
+        ),
+    ),
 )
 
 val PRESET_NAMES: List<String> = PRESETS.keys.toList()
@@ -114,7 +153,7 @@ private fun opaque(rgb: Int): Long = 0xff000000L or (rgb.toLong() and 0xffffff)
  * (behind cards) step away from the terminal's background: darker on a dark
  * theme, toward warm grey on a light one. Overrides are `#rrggbb[aa]`.
  */
-fun resolve(p: Palette, overrides: Map<String, String> = emptyMap()): Theme {
+fun resolve(p: Palette, overrides: Map<String, String> = p.overrides): Theme {
     val bg = p.background
     val light = isLight(bg)
     val fg = if (light) 0x1b1b1e else 0xeeeeef
@@ -200,6 +239,7 @@ fun parseThemeFile(f: ThemeFile): Pair<Palette, Map<String, String>> {
         selection = rgb("selection", f.selection),
         cursor = f.cursor?.let { rgb("cursor", it) },
         ansi = f.ansi.mapIndexed { i, v -> rgb("ansi[$i]", v) },
+        overrides = f.colors,
     )
     return palette to f.colors
 }

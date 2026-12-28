@@ -54,7 +54,7 @@ class TerminalView(context: Context) : LinearLayout(context) {
     /** Bytes for the PTY: typed text, encoded keys, pastes, VT query replies. */
     var onInput: ((ByteArray) -> Unit)? = null
 
-    /** The grid's size in cells; fires once laid out and on every change. */
+    /** The grid's size in cells; fires once laid out and on every change, but not while [observeOnly]. */
     var onResize: ((cols: Int, rows: Int) -> Unit)? = null
 
     /**
@@ -79,10 +79,35 @@ class TerminalView(context: Context) : LinearLayout(context) {
         view.onImages = { uris -> onImages?.invoke(uris) }
     }
 
+    /**
+     * Watching only: the grid still follows the layout, the soft keyboard, the
+     * rotation and the font, but [onResize] isn't called, so the program's
+     * terminal keeps its size. Set to false again, [onResize] gets the grid's
+     * size at once (when it's been laid out), then every change as usual.
+     * False by default.
+     *
+     * For the host (the app's `TerminalHost`): set it before the view is laid
+     * out, attach with `AttachOptions(observe = true)` at the terminal's own
+     * size rather than waiting for [onResize], which won't come, and on the
+     * person taking over, attach without `observe` at [gridSize] and set this
+     * to false. It holds back sizes only: input still comes through [onInput].
+     * Nothing is scaled to fit either: a grid smaller than the program's
+     * terminal shows its output wrapped or cut.
+     */
+    var observeOnly: Boolean
+        get() = terminal.observeOnly
+        set(value) {
+            terminal.observeOnly = value
+        }
+
+    /** The grid's size in cells (columns, rows), as last laid out; null before that. */
+    val gridSize: Pair<Int, Int>? get() = terminal.gridSize
+
     private val accessoryBar = TerminalAccessoryBar(context).also { bar ->
         bar.onKey = terminal::sendAccessoryKey
         bar.onText = terminal::sendText
         bar.onPaste = terminal::requestPaste
+        bar.onModifier = terminal::settleInput
     }
 
     private var keyBarMode = KeyBarMode.ALWAYS

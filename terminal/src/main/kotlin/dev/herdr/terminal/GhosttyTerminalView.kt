@@ -28,7 +28,6 @@ import android.view.PointerIcon
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -94,6 +93,20 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
       invalidate()
     }
 
+  // The grid's size for the program, kept back while only watching.
+  private val sizeReports = SizeReports { cols, rows -> onGridResize?.invoke(cols, rows) }
+
+  /** While true, layout changes resize the grid without [onGridResize]; see [TerminalView.observeOnly]. */
+  var observeOnly: Boolean
+    get() = sizeReports.observeOnly
+    set(value) {
+      sizeReports.observeOnly = value
+    }
+
+  /** The grid's size (columns, rows) once laid out; see [TerminalView.gridSize]. */
+  var gridSize: Pair<Int, Int>? = null
+    private set
+
   /** Sticky-modifier source for accessory-bar keys and IME text (optional). */
   var accessoryBar: TerminalAccessoryBar? = null
 
@@ -156,6 +169,9 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
   private var cursorGlyphFlags = 0
   // Text an input method is composing (CJK), shown at the cursor until it's committed.
   private var preedit = ""
+  // The keyboard's connection, and whether what's being sent is its text.
+  private var ime: TerminalInputConnection? = null
+  private var sendingIme = false
   // The clipboard key last taken (ClipboardKeys), until it's let go.
   private var clipboardKey = KeyEvent.KEYCODE_UNKNOWN
 
@@ -435,6 +451,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
       holdBlinkSolid()
       pacer.input()
       onInputBytes?.invoke(bytes)
+      if (!sendingIme) ime?.forget()
     }
   }
 
@@ -491,12 +508,24 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
     lastScrollActivityAt = SystemClock.uptimeMillis()
   }
 
+  /** Sends what the soft keyboard is composing now, ahead of what comes next. */
+  fun settleInput() {
+    ime?.settle()
+  }
+
+  /** The accessory bar's symbols, after what the keyboard is composing. */
+  fun sendText(text: CharSequence) {
+    ime?.settle()
+    typeText(text)
+  }
+
   /**
    * Typed text: IME commits and accessory-bar symbols. A lit sticky modifier
-   * turns a single char into a key chord (Ctrl+C etc.) through ghostty's encoder.
+   * turns a single char into a key chord (Ctrl+C etc.) through ghostty's
+   * encoder; false when it did.
    */
-  fun sendText(text: CharSequence) {
-    if (text.isEmpty()) return
+  private fun typeText(text: CharSequence): Boolean {
+    if (text.isEmpty()) return true
     val meta = accessoryBar?.stickyMetaState() ?: 0
     if (meta != 0 && text.length == 1) {
       val keyCode = charToKeyCode(text[0])
@@ -504,16 +533,18 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
         accessoryBar?.consumeSticky()
         GhosttyVt.encodeKey(handle, keyCode, 1, meta, 0, text[0].lowercaseChar().code, null)
           ?.let(::sendBytes)
-        return
+        return false
       }
     }
     sendBytes(text.toString().toByteArray(Charsets.UTF_8))
+    return true
   }
 
-  /** Send an accessory-bar key press with the current sticky modifiers. */
-  fun sendAccessoryKey(keyCode: Int) {
+  /** Send an accessory-bar key press with its own [metaState] (Shift for ⇧TAB) and the current sticky modifiers. */
+  fun sendAccessoryKey(keyCode: Int, metaState: Int) {
     if (handle == 0L || finished) return
-    val meta = accessoryBar?.takeStickyMetaState() ?: 0
+    ime?.settle()
+    val meta = metaState or (accessoryBar?.takeStickyMetaState() ?: 0)
     GhosttyVt.encodeKey(handle, keyCode, 1, meta, 0, 0, null)?.let(::sendBytes)
   }
 
@@ -555,7 +586,8 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
     if (changed || force || rowNodes.size != rows) {
       GhosttyVt.resize(handle, cols, rows, cellWidth.roundToInt(), cellHeight)
       allocateGridBuffers()
-      onGridResize?.invoke(cols, rows)
+      gridSize = cols to rows
+      sizeReports.laidOut(cols, rows)
     }
     scheduleFrame()
   }
@@ -727,15 +759,28 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
       return
     }
     val text = clipboardText() ?: return
-    val bytes = text.toByteArray(Charsets.UTF_8)
-    if (GhosttyVt.isPasteSafe(bytes)) {
-      sendPaste(bytes)
-      return
-    }
+    if (GhosttyVt.isPasteSafe(text.toByteArray(Charsets.UTF_8))) sendPaste(text)
+    else confirmPaste(text, "The clipboard contains newlines or control sequences that the shell may run as commands.")
+  }
+
+  /**
+   * Several lines from the soft keyboard at once: its clipboard, a text
+   * shortcut, dictation. A program with bracketed paste gets them as a paste,
+   * which runs nothing by itself. For one without, each line end is an Enter:
+   * ask first, as [requestPaste] does.
+   */
+  private fun pasteFromKeyboard(text: String) {
+    if (handle == 0L || finished) return
+    val encoded = encodePaste(text) ?: return
+    if (Pastes.isBracketed(encoded)) sendPaste(text)
+    else confirmPaste(text, "The keyboard entered several lines, which the shell may run as commands.")
+  }
+
+  private fun confirmPaste(text: String, why: String) {
     AlertDialog.Builder(context)
       .setTitle("Paste multi-line text?")
-      .setMessage("The clipboard contains newlines or control sequences that the shell may run as commands.")
-      .setPositiveButton("Paste") { _, _ -> sendPaste(bytes) }
+      .setMessage(why)
+      .setPositiveButton("Paste") { _, _ -> sendPaste(text) }
       .setNegativeButton(android.R.string.cancel, null)
       .show()
   }
@@ -743,11 +788,17 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
   /** Pastes text the host vouches for (a path it put there), as the program takes pastes. */
   fun pasteText(text: String) {
     if (handle == 0L || finished) return
-    sendPaste(text.toByteArray(Charsets.UTF_8))
+    sendPaste(text)
   }
 
-  private fun sendPaste(bytes: ByteArray) {
-    val encoded = GhosttyVt.encodePaste(handle, bytes) ?: return
+  private fun encodePaste(text: String): ByteArray? =
+    GhosttyVt.encodePaste(handle, Pastes.normalize(text).toByteArray(Charsets.UTF_8))
+
+  private fun sendPaste(text: String) {
+    if (handle == 0L || finished) return
+    ime?.settle()
+    // Encoded only now: the program may have switched bracketed paste while the dialog was up.
+    val encoded = encodePaste(text) ?: return
     if (selectionMode) clearSelection() else actionMode?.finish()
     sendBytes(encoded)
   }
@@ -1290,15 +1341,21 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
   override fun onCheckIsTextEditor(): Boolean = true
 
   override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
-    // Visible-password + no-suggestions keeps IMEs in send-as-you-type mode
-    // (no autocorrect batching) while still allowing CJK composition.
+    // Plain text without suggestions: no autocorrect, and keyboards still
+    // offer swipe typing, which they turn off for a (visible) password.
     outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
-      InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
       InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+    // Not a password to the keyboard anymore, but one may be typed (sudo):
+    // it's asked to learn nothing from here.
     outAttrs.imeOptions = EditorInfo.IME_ACTION_NONE or
       EditorInfo.IME_FLAG_NO_FULLSCREEN or
-      EditorInfo.IME_FLAG_NO_EXTRACT_UI
-    val connection = TerminalInputConnection()
+      EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+      EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+    // The connection starts with nothing before the cursor.
+    outAttrs.initialSelStart = 0
+    outAttrs.initialSelEnd = 0
+    val connection = TerminalInputConnection(this, imeSink)
+    ime = connection
     // The keyboard may offer images (its clipboard's, screenshots, stickers) when the host takes them.
     val types = ViewCompat.getOnReceiveContentMimeTypes(this) ?: return connection
     EditorInfoCompat.setContentMimeTypes(outAttrs, types)
@@ -1306,11 +1363,17 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
   }
 
   override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-    return handleKeyEvent(event) || super.onKeyDown(keyCode, event)
+    return hardwareKey(event) || super.onKeyDown(keyCode, event)
   }
 
   override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
-    return handleKeyEvent(event) || super.onKeyUp(keyCode, event)
+    return hardwareKey(event) || super.onKeyUp(keyCode, event)
+  }
+
+  /** A key that didn't come through the soft keyboard's connection: after what that is composing. */
+  private fun hardwareKey(event: KeyEvent): Boolean {
+    if (event.action == KeyEvent.ACTION_DOWN && !event.isSystem && !KeyEvent.isModifierKey(event.keyCode)) ime?.settle()
+    return handleKeyEvent(event)
   }
 
   /**
@@ -1320,7 +1383,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
   fun takeHardwareKey(event: KeyEvent): Boolean {
     if (event.isSystem) return false
     if (!hasFocus()) requestFocus()
-    return handleKeyEvent(event)
+    return hardwareKey(event)
   }
 
   /**
@@ -1391,51 +1454,39 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
     return true
   }
 
-  private fun setPreedit(text: String) {
-    if (text == preedit) return
-    preedit = text
-    invalidate()
+  /** The keyboard's side of the view: what [TerminalInputConnection] makes of its edits. */
+  private val imeSink = object : ImeSink {
+    override val modifierLit get() = (accessoryBar?.stickyMetaState() ?: 0) != 0
+    override fun type(text: String) = fromIme { typeText(text) }
+    override fun key(event: KeyEvent) = fromIme { handleKeyEvent(event) }
+    override fun paste(text: String) = pasteFromKeyboard(text)
+    override fun pasteClipboard() = requestPaste()
+
+    override fun showComposing(text: String) {
+      if (text == preedit) return
+      preedit = text
+      invalidate()
+    }
+
+    override fun selectionChanged(cursor: Int, composingStart: Int, composingEnd: Int) {
+      inputMethods?.updateSelection(this@GhosttyTerminalView, cursor, cursor, composingStart, composingEnd)
+    }
+
+    override fun restartInput() {
+      inputMethods?.restartInput(this@GhosttyTerminalView)
+    }
   }
 
-  private inner class TerminalInputConnection :
-    BaseInputConnection(this@GhosttyTerminalView, false) {
-    override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
-      setPreedit("")
-      sendText(text)
-      return super.commitText("", newCursorPosition)
-    }
+  private val inputMethods get() = context.getSystemService(InputMethodManager::class.java)
 
-    // Composing (CJK): shown at the cursor, sent once committed. Nothing goes
-    // to the program meanwhile, so it never sees half a word.
-    override fun setComposingText(text: CharSequence, newCursorPosition: Int): Boolean {
-      setPreedit(text.toString())
-      return true
+  /** What [block] sends is the keyboard's own text, which its connection keeps track of. */
+  private inline fun <T> fromIme(block: () -> T): T {
+    sendingIme = true
+    try {
+      return block()
+    } finally {
+      sendingIme = false
     }
-
-    override fun finishComposingText(): Boolean {
-      val text = preedit
-      setPreedit("")
-      if (text.isNotEmpty()) sendText(text)
-      return true
-    }
-
-    override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-      repeat(beforeLength) { tap(KeyEvent.KEYCODE_DEL) }
-      return true
-    }
-
-    override fun performEditorAction(actionCode: Int): Boolean {
-      tap(KeyEvent.KEYCODE_ENTER)
-      return true
-    }
-
-    private fun tap(keyCode: Int) {
-      sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
-      sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
-    }
-
-    override fun sendKeyEvent(event: KeyEvent): Boolean =
-      handleKeyEvent(event) || super.sendKeyEvent(event)
   }
 
   private companion object {

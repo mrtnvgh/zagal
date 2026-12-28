@@ -18,7 +18,7 @@ version=$(sed -n 's/.*ndkVersion = "\(.*\)".*/\1/p' terminal/build.gradle.kts)
 [tasks.test]
 description = "Protocol, app and terminal unit tests, and the native session's"
 run = [
-  "./gradlew :core:jvmTest :app:testDebugUnitTest :terminal:testDebugUnitTest",
+  "./gradlew :core:jvmTest :ssh:testDebugUnitTest :app:testDebugUnitTest :terminal:testDebugUnitTest",
   "cd terminal/native && zig build test",
 ]
 

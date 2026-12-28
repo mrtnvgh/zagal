@@ -28,14 +28,14 @@ pub fn build(b: *std.Build) !void {
     b.step("test", "Run the session's tests").dependOn(&b.addRunArtifact(tests).step);
 
     // zagal-bench (src/bench.zig), always optimized as the app's library is.
-    const fast = b.dependency("ghostty", .{ .target = host, .optimize = .ReleaseFast, .simd = false });
+    const safe = b.dependency("ghostty", .{ .target = host, .optimize = .ReleaseSafe, .simd = false });
     const bench = b.createModule(.{
         .root_source_file = b.path("src/bench.zig"),
         .target = host,
-        .optimize = .ReleaseFast,
+        .optimize = .ReleaseSafe,
         .link_libc = true,
     });
-    bench.addImport("ghostty-vt", fast.module("ghostty-vt"));
+    bench.addImport("ghostty-vt", safe.module("ghostty-vt"));
     const exe = b.addExecutable(.{ .name = "zagal-bench", .root_module = bench });
     b.step("bench", "Build zagal-bench").dependOn(&b.addInstallArtifact(exe, .{}).step);
 }

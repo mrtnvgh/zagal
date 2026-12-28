@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import kotlin.io.encoding.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -201,5 +202,50 @@ class ClientTest {
         val core = fake(handlers = mapOf("terminal.get" to { _ -> buildJsonObject { put("x", JsonPrimitive(1)) } }))
         val c = open(core)
         assertEquals(1, c.callAs<Map<String, Int>>("terminal.get")["x"])
+    }
+
+    private fun ran(code: Int = 0, out: String = "", err: String = "", timedOut: Boolean = false) = buildJsonObject {
+        put("code", code)
+        put("stdout", Base64.encode(out.encodeToByteArray()))
+        put("stderr", Base64.encode(err.encodeToByteArray()))
+        put("truncated", true)
+        put("timed_out", timedOut)
+    }
+
+    @Test
+    fun execRunsAProgramWhereItIsAsked() = runTest {
+        val asked = mutableListOf<JsonObject>()
+        val c = open(fake(handlers = mapOf("machine.exec" to { p -> asked += p; ran(3, "é\n", "no") })))
+        val r = c.exec(listOf("cat", "-"), on = "beta", cwd = "/src", input = byteArrayOf(0, -1), timeoutS = 5)
+        assertEquals(3, r.code)
+        assertEquals("é\n", r.stdout.decodeToString())
+        assertEquals("no", r.stderr.decodeToString())
+        assertTrue(r.truncated && !r.ok)
+        assertEquals(
+            compact.parseToJsonElement("""{"argv":["cat","-"],"on":"beta","cwd":"/src","input":"AP8=","timeout":5}"""),
+            asked[0],
+        )
+        c.exec(listOf("true"), input = ByteArray(0))
+        assertEquals("", asked[1].string("input"), "an empty stdin is still one")
+        c.exec(listOf("true"))
+        assertTrue("input" !in asked[2] && "cwd" !in asked[2] && asked[2].string("on") == null)
+        assertEquals(30L, asked[2].long("timeout"))
+    }
+
+    @Test
+    fun execThatRunsOutOfTimeThrows() = runTest {
+        val core = fake(handlers = mapOf("machine.exec" to { _ -> ran(timedOut = true) }))
+        val c = open(core)
+        val e = assertFailsWith<RpcError> { c.exec(listOf("sleep")) }
+        assertEquals("timeout", e.kind)
+        assertEquals("machine.exec: command timed out", e.message)
+        // The core ends it first: the call waits 10 s longer than the command may take.
+        core.mute = true
+        val before = testScheduler.currentTime
+        assertFailsWith<RpcError> { c.exec(listOf("sleep"), timeoutS = 2) }
+        assertEquals(12_000, testScheduler.currentTime - before)
+
+        val old = open(fake(FAKE_HELLO.copy(methods = FAKE_HELLO.methods - "machine.exec")))
+        assertFailsWith<IllegalStateException> { old.exec(listOf("true")) }
     }
 }

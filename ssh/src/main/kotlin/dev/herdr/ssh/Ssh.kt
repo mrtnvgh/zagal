@@ -17,6 +17,7 @@ import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.UserInfo
 import herdr.core.Duplex
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -60,7 +61,24 @@ internal fun fingerprint(blob: ByteArray): String =
 
 private const val TAG = "HerdrSsh"
 
+/** What a host without herdr-core answers [Ssh.CONNECT] with. */
+private const val NOT_INSTALLED = "herdr-core is not installed here"
+
 object Ssh {
+    /**
+     * What a login runs: `hc connect`, or herdr-core by its own name, or from
+     * ~/.local/bin, for hosts whose non-interactive PATH lacks it (NixOS, a
+     * PATH set in .bashrc). `sh -c` in single quotes, so whatever the account's
+     * shell is (fish, csh, …) only sees one plain command; `exec` leaves
+     * nothing between the channel and hc. An authorized_keys entry with a
+     * `command=` of its own runs that instead, whatever is asked for here.
+     */
+    const val CONNECT: String =
+        "exec sh -c '" +
+            "p=\$(command -v hc) || p=\$(command -v herdr-core) || p=\$HOME/.local/bin/herdr-core; " +
+            "[ -x \"\$p\" ] || { echo \"$NOT_INSTALLED\" >&2; exit 127; }; " +
+            "exec \"\$p\" connect'"
+
     // JSch's defaults for Ed25519, X25519 and ML-KEM are java.security classes
     // from Java 11/15/24, which Android doesn't have; its Bouncy Castle
     // versions do the same with the bcprov we ship.
@@ -102,6 +120,28 @@ object Ssh {
         }
     }
 
+    /**
+     * Logs in and runs [block]; [refused] says what a failed login is thrown as.
+     * The session never outlives a failure: whatever is thrown, by the login or
+     * after it, disconnects it first.
+     */
+    private inline fun <T> Session.login(
+        timeoutMs: Int,
+        refused: (JSchException) -> Exception,
+        block: () -> T,
+    ): T =
+        try {
+            try {
+                connect(timeoutMs)
+            } catch (e: JSchException) {
+                throw refused(e)
+            }
+            block()
+        } catch (e: Throwable) {
+            runCatching { disconnect() }
+            throw e
+        }
+
     /** A new key: its private half (OpenSSH format, for [PhoneKey] to seal) and public line. */
     internal fun generateKey(comment: String): Pair<ByteArray, String> = logged("generateKey") {
         val pair = KeyPair.genKeyPair(JSch(), KeyPair.ED25519)
@@ -131,42 +171,56 @@ object Ssh {
     }
 
     /**
-     * Opens `command` on the host. Throws on auth or a host key other than
-     * [hostKey] (pinned, base64); after that, problems arrive as the duplex's close.
+     * Opens `command` on the host. Throws on auth, a host key other than
+     * [hostKey] (pinned, base64) or a phone key that can't be opened
+     * ([KeyUnreadableException]); after that, problems arrive as the duplex's close.
      */
     suspend fun open(
         t: Target,
         key: PhoneKey,
         hostKey: String,
-        command: String = "hc connect",
+        command: String = CONNECT,
     ): Duplex {
         val private = key.privateBytes()
-        return io("open", t) {
-            val jsch = JSch()
-            // JSch parses it into its own copy; ours goes at once.
-            try {
-                jsch.addIdentity("zagal", private, null, null)
-            } finally {
-                private.fill(0)
-            }
-            val session = jsch.session(t, pinned(hostKey), Quiet(), auth = "publickey")
-            session.setServerAliveInterval(15_000)
-            try {
-                session.connect(10_000)
-            } catch (e: JSchException) {
-                val message = e.message.orEmpty()
-                throw when {
-                    KEY_REFUSED.containsMatchIn(message) -> Refused.Key(e)
-                    message.contains("HostKey", ignoreCase = true) -> Refused.HostKeyChanged(e)
-                    else -> e
+        var opened: Duplex? = null
+        try {
+            return io("open", t) {
+                val jsch = JSch()
+                // JSch parses it into its own copy; ours goes at once.
+                try {
+                    jsch.addIdentity("zagal", private, null, null)
+                } finally {
+                    private.fill(0)
+                }
+                val session = jsch.session(t, pinned(hostKey), Quiet(), auth = "publickey")
+                session.setServerAliveInterval(15_000)
+                session.login(10_000, ::refusal) {
+                    val channel = session.openChannel("exec") as ChannelExec
+                    channel.setCommand(command)
+                    val errors = Errors()
+                    channel.setErrStream(errors)
+                    val output = channel.inputStream
+                    val input = channel.outputStream
+                    channel.connect(10_000)
+                    ChannelDuplex(session, channel, output, input, errors).also { opened = it }
                 }
             }
-            val channel = session.openChannel("exec") as ChannelExec
-            channel.setCommand(command)
-            val output = channel.inputStream
-            val input = channel.outputStream
-            channel.connect(10_000)
-            ChannelDuplex(session, channel, output, input)
+        } catch (e: Throwable) {
+            // Cancelled while it was connecting: the login still went through,
+            // and withContext drops what it returned. Nobody else can close it.
+            private.fill(0)
+            opened?.let { withContext(NonCancellable + Dispatchers.IO) { it.close() } }
+            throw e
+        }
+    }
+
+    /** What a failed login with the phone's key is thrown as. */
+    private fun refusal(e: JSchException): Exception {
+        val message = e.message.orEmpty()
+        return when {
+            KEY_REFUSED.containsMatchIn(message) -> Refused.Key(e)
+            message.contains("HostKey", ignoreCase = true) -> Refused.HostKeyChanged(e)
+            else -> e
         }
     }
 
@@ -197,35 +251,33 @@ object Ssh {
     suspend fun installKey(t: Target, password: String, hostKey: String, line: String) = io("installKey", t) {
         val session = JSch().session(t, pinned(hostKey), PasswordOnly(password), auth = PASSWORD_AUTH)
         session.setPassword(password.toByteArray())
+        // Without it a host gone quiet would keep this waiting, and the login open, for good.
+        session.setServerAliveInterval(15_000)
         try {
-            session.connect(15_000)
-        } catch (e: JSchException) {
-            if (e.isAuthFailure) {
-                throw JSchException("password login refused (wrong password, or the host only allows keys)")
+            session.login(15_000, ::passwordRefusal) {
+                val channel = session.openChannel("exec") as ChannelExec
+                channel.setCommand("sh -s")
+                val out = channel.inputStream
+                val err = ByteArrayOutputStream()
+                channel.setErrStream(err)
+                val input = channel.outputStream
+                channel.connect(10_000)
+                input.write(installScript(line).toByteArray())
+                input.close()
+                val text = out.readBytes().toString(Charsets.UTF_8)
+                while (!channel.isClosed) Thread.sleep(20)
+                if (channel.exitStatus != 0 || !text.contains("herdr-key-installed")) {
+                    val why = err.toString("UTF-8").trim().ifEmpty { "exit ${channel.exitStatus}" }
+                    throw IllegalStateException("could not write ~/.ssh/authorized_keys: $why")
+                }
             }
-            throw e
-        }
-        try {
-            val channel = session.openChannel("exec") as ChannelExec
-            channel.setCommand("sh -s")
-            val out = channel.inputStream
-            val err = ByteArrayOutputStream()
-            channel.setErrStream(err)
-            val input = channel.outputStream
-            channel.connect(10_000)
-            input.write(installScript(line).toByteArray())
-            input.close()
-            val text = out.readBytes().toString(Charsets.UTF_8)
-            while (!channel.isClosed) Thread.sleep(20)
-            if (channel.exitStatus != 0 || !text.contains("herdr-key-installed")) {
-                val why = err.toString("UTF-8").trim().ifEmpty { "exit ${channel.exitStatus}" }
-                throw IllegalStateException("could not write ~/.ssh/authorized_keys: $why")
-            }
-            channel.disconnect()
         } finally {
             session.disconnect()
         }
     }
+
+    private fun passwordRefusal(e: JSchException): Exception =
+        if (e.isAuthFailure) JSchException("password login refused (wrong password, or the host only allows keys)") else e
 
     private const val PASSWORD_AUTH = "password,keyboard-interactive"
 
@@ -290,6 +342,7 @@ private class ChannelDuplex(
     private val channel: ChannelExec,
     private val output: InputStream,
     private val input: OutputStream,
+    private val errors: Errors,
 ) : Duplex {
     private var closed: ((String?) -> Unit)? = null
     private var ended = false
@@ -318,8 +371,15 @@ private class ChannelDuplex(
             } catch (e: Exception) {
                 reason = e.message ?: e.javaClass.simpleName
             }
-            if (reason == null && channel.exitStatus > 0) reason = "exited ${channel.exitStatus}"
+            if (reason == null) {
+                // The exit status may come just after the output's end.
+                val until = System.nanoTime() + EXIT_WAIT_NS
+                while (channel.exitStatus < 0 && !channel.isClosed && System.nanoTime() < until) Thread.sleep(10)
+                reason = exitReason(channel.exitStatus, errors.text())
+            }
             end(reason ?: "closed")
+            // Over from the host's side: the login has nothing left to carry.
+            runCatching { session.disconnect() }
         }
     }
 
@@ -343,6 +403,46 @@ private class ChannelDuplex(
             closed
         }
         l?.invoke(reason)
+    }
+}
+
+/** How long the exit status may trail the output's end. */
+private const val EXIT_WAIT_NS = 1_000_000_000L
+
+/** The start of what a command said on stderr; the rest is dropped. */
+internal class Errors(private val limit: Int = 2048) : OutputStream() {
+    private val kept = ByteArrayOutputStream()
+
+    @Synchronized
+    override fun write(b: Int) {
+        if (kept.size() < limit) kept.write(b)
+    }
+
+    @Synchronized
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        kept.write(b, off, minOf(len, limit - kept.size()))
+    }
+
+    @Synchronized
+    fun text(): String = kept.toString("UTF-8").trim()
+}
+
+/**
+ * Why a command that ended with [status] did, from what it left on stderr;
+ * null when it ended well (or didn't say). 127 is a shell that found no such
+ * command: [Ssh.CONNECT]'s own answer, or the account's shell about a
+ * `command="hc connect"` in authorized_keys.
+ */
+internal fun exitReason(status: Int, errors: String): String? {
+    val said = errors.lines().last().trim()
+    return when {
+        status <= 0 -> null
+        status == 127 && (said.isEmpty() || said == NOT_INSTALLED) ->
+            "herdr-core is not installed on this host, or not on the PATH its SSH logins get"
+        status == 127 ->
+            "herdr-core is not installed on this host, or not on the PATH its SSH logins get ($said)"
+        said.isEmpty() -> "exited $status"
+        else -> "exited $status: $said"
     }
 }
 

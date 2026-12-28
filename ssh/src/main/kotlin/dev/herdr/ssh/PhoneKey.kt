@@ -4,6 +4,10 @@
 // and transfer. It's opened for each login, given to JSch and wiped; the only
 // other way out is [PhoneKey.privateKey] for showing it, which the app gates
 // behind the device's lock.
+//
+// A saved key is only ever replaced by [PhoneKey.regenerate]: one that can't
+// be opened (the Keystore failing, for now or for good) is an error, never a
+// reason to make another, which no host would take.
 
 package dev.herdr.ssh
 
@@ -20,7 +24,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.security.KeyStore
+import java.security.KeyStoreException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -30,9 +36,28 @@ import javax.crypto.spec.GCMParameterSpec
 fun fingerprintOf(publicKey: String): String =
     fingerprint(Base64.decode(publicKey.trim().split(Regex("""\s+""")).getOrElse(1) { "" }, Base64.DEFAULT))
 
-/** This install's key. [comment] names it in authorized_keys. */
-class PhoneKey(context: Context, private val comment: String) {
-    private val file = File(context.noBackupFilesDir, "ssh-key")
+/**
+ * There is a saved key, but it can't be opened: the Keystore refused, or what's
+ * saved is damaged. It's left as it is, so a later try may work; if none does,
+ * [PhoneKey.regenerate] replaces it, once the person agrees to install a new
+ * key on every host.
+ */
+class KeyUnreadableException(cause: Throwable) : Exception(
+    "This phone's SSH key is saved but can't be opened (${cause.message ?: cause.javaClass.simpleName}). " +
+        "Try again; if it keeps failing, make a new key and install it on each host.",
+    cause,
+)
+
+/** This install's key. */
+class PhoneKey internal constructor(
+    private val file: File,
+    private val vault: Vault,
+    private val generate: () -> Pair<ByteArray, String>,
+) {
+    /** [comment] names it in authorized_keys. */
+    constructor(context: Context, comment: String) :
+        this(File(context.noBackupFilesDir, "ssh-key"), KeystoreVault, { Ssh.generateKey(comment) })
+
     private val lock = Mutex()
 
     /** What's on disk, and all that's kept in memory. */
@@ -45,13 +70,13 @@ class PhoneKey(context: Context, private val comment: String) {
     /** The public half (`ssh-ed25519 AAAA… comment`) once loaded, and again each time it changes. */
     val public: StateFlow<String?> = _public.asStateFlow()
 
-    /** The public half, made on first use. */
+    /** The public half, made on first use. Throws [KeyUnreadableException] when there's a key that can't be opened. */
     suspend fun publicKey(): String = load().public
 
-    /** The private half for logins (JSch only). Wipe it once handed over. */
+    /** The private half for logins (JSch only). Wipe it once handed over. Throws as [publicKey] does. */
     internal suspend fun privateBytes(): ByteArray {
         val sealed = load().sealed
-        return withContext(Dispatchers.IO) { Vault.open(sealed) }
+        return withContext(Dispatchers.IO) { readable { vault.open(sealed) } }
     }
 
     /** The private half as text (OpenSSH format), to show. Ask for the device's lock first. */
@@ -60,13 +85,17 @@ class PhoneKey(context: Context, private val comment: String) {
         return String(bytes, Charsets.UTF_8).also { bytes.fill(0) }
     }
 
-    /** A new ed25519 key in place of this one. Hosts that trusted the old one won't take this. */
-    suspend fun regenerate() = lock.withLock {
-        keep(withContext(Dispatchers.IO) { make() })
+    /**
+     * A new ed25519 key in place of this one, readable or not; returns its public
+     * half. Hosts that trusted the old one won't take this, so only when the
+     * person asked for it.
+     */
+    suspend fun regenerate(): String = lock.withLock {
+        withContext(Dispatchers.IO) { make(replacing = true) }.also(::keep).public
     }
 
     private suspend fun load(): Saved = lock.withLock {
-        saved ?: withContext(Dispatchers.IO) { read() ?: make() }.also {
+        saved ?: withContext(Dispatchers.IO) { read() ?: make(replacing = false) }.also {
             // The public half isn't secret; it's in the log for setup scripts.
             Log.i("Zagal", "public key: ${it.public}")
             keep(it)
@@ -78,36 +107,72 @@ class PhoneKey(context: Context, private val comment: String) {
         _public.value = key.public
     }
 
+    /** The saved key, opened once to know it can be; null only when none was ever saved. */
     private fun read(): Saved? {
         if (!file.exists()) return null
-        val lines = file.readLines()
-        if (lines.size < 2) return null
-        val key = Saved(lines[0], lines[1])
-        // Sealed by this device's Keystore: unreadable after a restore elsewhere.
-        return key.takeIf { runCatching { Vault.open(it.sealed).fill(0) }.isSuccess }
+        return readable {
+            val lines = file.readLines()
+            check(lines.size >= 2) { "the saved key is damaged" }
+            Saved(lines[0], lines[1]).also { vault.open(it.sealed).fill(0) }
+        }
     }
 
+    private inline fun <T> readable(block: () -> T): T =
+        try {
+            block()
+        } catch (e: Exception) {
+            throw KeyUnreadableException(e)
+        }
+
     // A new key, sealed and saved: a new file, then renamed over the old, so
-    // it's never half written.
-    private fun make(): Saved {
-        val (private, public) = Ssh.generateKey(comment)
-        val key = Saved(public, Vault.seal(private))
-        private.fill(0)
+    // it's never half written. A Keystore key that no longer seals goes only
+    // when replacing: what it sealed goes with it.
+    private fun make(replacing: Boolean): Saved {
+        val (private, public) = generate()
+        val key = try {
+            val sealed = try {
+                vault.seal(private)
+            } catch (e: Exception) {
+                if (!replacing) throw e
+                vault.reset()
+                vault.seal(private)
+            }
+            Saved(public, sealed)
+        } finally {
+            private.fill(0)
+        }
         val next = File(file.parentFile, "${file.name}.new")
-        next.writeText("${key.public}\n${key.sealed}\n")
+        FileOutputStream(next).use {
+            it.write("${key.public}\n${key.sealed}\n".toByteArray())
+            // On disk before the rename is: a power cut mustn't leave an empty key.
+            it.fd.sync()
+        }
         if (!next.renameTo(file)) error("couldn't save the SSH key")
         return key
     }
 }
 
-// AES-GCM with a key held by the Android Keystore.
-private object Vault {
+/** What seals the private half. */
+internal interface Vault {
+    fun seal(plain: ByteArray): String
+
+    /** Throws when it can't: never an empty or made-up result. */
+    fun open(sealed: String): ByteArray
+
+    /** Lets go of the sealing key, and with it everything sealed so far. */
+    fun reset()
+}
+
+/** AES-GCM with a key held by the Android Keystore. */
+private object KeystoreVault : Vault {
     private const val ALIAS = "herdr.ssh"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
 
-    private fun secret(): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+    private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    private fun saved(): SecretKey? = store().getKey(ALIAS, null) as? SecretKey
+
+    private fun make(): SecretKey {
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         gen.init(
             KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -118,16 +183,20 @@ private object Vault {
         return gen.generateKey()
     }
 
-    fun seal(plain: ByteArray): String {
+    override fun seal(plain: ByteArray): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, secret())
+        cipher.init(Cipher.ENCRYPT_MODE, saved() ?: make())
         return Base64.encodeToString(cipher.iv + cipher.doFinal(plain), Base64.NO_WRAP)
     }
 
-    fun open(sealed: String): ByteArray {
+    override fun open(sealed: String): ByteArray {
         val bytes = Base64.decode(sealed, Base64.NO_WRAP)
+        // Opening never makes a key: a new one couldn't open anything.
+        val key = saved() ?: throw KeyStoreException("the Keystore no longer has its key")
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, secret(), GCMParameterSpec(128, bytes, 0, 12))
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12))
         return cipher.doFinal(bytes, 12, bytes.size - 12)
     }
+
+    override fun reset() = store().deleteEntry(ALIAS)
 }
