@@ -1,0 +1,4 @@
+- Full herdr-agents parity: team hierarchy sidebar, ask_user sheet, usage limits, team actions, and resume
+- Import existing SSH private keys (file or paste) and Kanagawa theme
+- Hardened SSH/Keystore handling, smart merged-host alerts, and swipe typing
+- Native Zig ReleaseSafe build with ARM64 tagged-pointer fix
