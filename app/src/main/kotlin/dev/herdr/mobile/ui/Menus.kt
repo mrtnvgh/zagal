@@ -34,9 +34,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.onLongClick
@@ -74,6 +77,7 @@ private class Placed {
  */
 fun Modifier.rowMenu(label: String, onMenu: () -> Unit, drag: RowDrag? = null): Modifier = composed {
     val placed = remember { Placed() }
+    val haptic = LocalHapticFeedback.current
     onGloballyPositioned { placed.at = it }
         // What a screen reader offers for the long press.
         .semantics { onLongClick(label) { onMenu(); true } }
@@ -119,7 +123,17 @@ fun Modifier.rowMenu(label: String, onMenu: () -> Unit, drag: RowDrag? = null): 
                     true
                 }
                 if (early != null) return@awaitEachGesture
-                drag?.start()
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                if (drag == null) {
+                    onMenu()
+                    while (true) {
+                        val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                        change.consume()
+                        if (!change.pressed) break
+                    }
+                    return@awaitEachGesture
+                }
+                drag.start()
                 var moved = false
                 while (true) {
                     val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
@@ -127,10 +141,10 @@ fun Modifier.rowMenu(label: String, onMenu: () -> Unit, drag: RowDrag? = null): 
                     if (!change.pressed) break
                     val offset = placed.y(change.position) - from
                     if (abs(offset) > slop) moved = true
-                    drag?.to(offset)
+                    drag.to(offset)
                 }
-                if (moved && drag != null) drag.end() else {
-                    drag?.cancel()
+                if (moved) drag.end() else {
+                    drag.cancel()
                     onMenu()
                 }
             }
