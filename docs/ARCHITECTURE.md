@@ -25,8 +25,9 @@ app/       the Android app: Jetpack Compose, Material 3 in Herdr's colors.
   try again when the app opens or comes back), `Actions` (new/close tabs and spaces), `Types`
   (what screens draw).
 - `ssh/`: `Ssh` (JSch exec channel as a `Duplex`, host-key probing,
-  ssh-copy-id) and `PhoneKey` (the phone's ed25519 key, sealed with an
-  Android Keystore key; shown only after a fingerprint or screen-lock check).
+  ssh-copy-id) and `PhoneKey` (the phone's key: ed25519, made here, or
+  one imported; sealed with an Android Keystore key, and shown only after a
+  fingerprint or screen-lock check).
 - `ui/`: one screen per destination, stock Material 3 components. Only the
   attention marks and space avatars are drawn by hand. `TerminalHost` keeps
   the terminal view and its attach stream for the activity's lifetime, so

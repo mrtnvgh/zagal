@@ -1,13 +1,14 @@
-// The phone's SSH key: ed25519, made here, one per device. The private
-// half is kept sealed (AES-GCM, with a key the Android Keystore holds and
-// never hands out) in no_backup/, which Android leaves out of every backup
-// and transfer. It's opened for each login, given to JSch and wiped; the only
-// other way out is [PhoneKey.privateKey] for showing it, which the app gates
-// behind the device's lock.
+// The phone's SSH key, one per device: an ed25519 one made here, or one you
+// already had, imported. The private half is kept sealed (AES-GCM, with a key
+// the Android Keystore holds and never hands out) in no_backup/, which Android
+// leaves out of every backup and transfer. It's opened for each login, given
+// to JSch and wiped; the only other way out is [PhoneKey.privateKey] for
+// showing it, which the app gates behind the device's lock.
 //
-// A saved key is only ever replaced by [PhoneKey.regenerate]: one that can't
-// be opened (the Keystore failing, for now or for good) is an error, never a
-// reason to make another, which no host would take.
+// A saved key is only ever replaced by [PhoneKey.regenerate] or
+// [PhoneKey.importKey]: one that can't be opened (the Keystore failing, for
+// now or for good) is an error, never a reason to make another, which no host
+// would take.
 
 package dev.herdr.ssh
 
@@ -39,12 +40,12 @@ fun fingerprintOf(publicKey: String): String =
 /**
  * There is a saved key, but it can't be opened: the Keystore refused, or what's
  * saved is damaged. It's left as it is, so a later try may work; if none does,
- * [PhoneKey.regenerate] replaces it, once the person agrees to install a new
- * key on every host.
+ * [PhoneKey.regenerate] or [PhoneKey.importKey] replaces it, once the person
+ * agrees to have another key on every host.
  */
 class KeyUnreadableException(cause: Throwable) : Exception(
     "This phone's SSH key is saved but can't be opened (${cause.message ?: cause.javaClass.simpleName}). " +
-        "Try again; if it keeps failing, make a new key and install it on each host.",
+        "Try again; if it keeps failing, import a key your hosts already trust, or make a new one and install it on each host.",
     cause,
 )
 
@@ -52,11 +53,18 @@ class KeyUnreadableException(cause: Throwable) : Exception(
 class PhoneKey internal constructor(
     private val file: File,
     private val vault: Vault,
+    /** A private key and its passphrase, as [generate] gives a new one. */
+    private val parse: (ByteArray, ByteArray?) -> Pair<ByteArray, String> = { bytes, pass -> Ssh.parseKey(bytes, pass, "zagal") },
     private val generate: () -> Pair<ByteArray, String>,
 ) {
     /** [comment] names it in authorized_keys. */
     constructor(context: Context, comment: String) :
-        this(File(context.noBackupFilesDir, "ssh-key"), KeystoreVault, { Ssh.generateKey(comment) })
+        this(
+            File(context.noBackupFilesDir, "ssh-key"),
+            KeystoreVault,
+            parse = { bytes, pass -> Ssh.parseKey(bytes, pass, comment) },
+            generate = { Ssh.generateKey(comment) },
+        )
 
     private val lock = Mutex()
 
@@ -94,6 +102,30 @@ class PhoneKey internal constructor(
         withContext(Dispatchers.IO) { make(replacing = true) }.also(::keep).public
     }
 
+    /**
+     * [privateKey] (the text of its file, with its [passphrase] if it's
+     * encrypted) in place of this one, readable or not; returns its public half.
+     * Throws [KeyPassphraseRequiredException] or [InvalidKeyException] when it
+     * can't be used, and then the key there was is untouched.
+     */
+    suspend fun importKey(privateKey: String, passphrase: String? = null): String = lock.withLock {
+        withContext(Dispatchers.IO) {
+            val privateBytes = privateKey.toByteArray()
+            val passBytes = passphrase?.toByteArray()
+            // Before anything saved is touched.
+            val (private, public) = try {
+                parse(privateBytes, passBytes)
+            } finally {
+                privateBytes.fill(0)
+                passBytes?.fill(0)
+            }
+            // In here, not after: cancelled on the way out, what's kept in memory is still what's on disk.
+            val key = save(private, public, replacing = true).also(::keep)
+            Log.i("Zagal", "public key: ${key.public}")
+            key.public
+        }
+    }
+
     private suspend fun load(): Saved = lock.withLock {
         saved ?: withContext(Dispatchers.IO) { read() ?: make(replacing = false) }.also {
             // The public half isn't secret; it's in the log for setup scripts.
@@ -124,11 +156,15 @@ class PhoneKey internal constructor(
             throw KeyUnreadableException(e)
         }
 
-    // A new key, sealed and saved: a new file, then renamed over the old, so
-    // it's never half written. A Keystore key that no longer seals goes only
-    // when replacing: what it sealed goes with it.
     private fun make(replacing: Boolean): Saved {
         val (private, public) = generate()
+        return save(private, public, replacing)
+    }
+
+    // Sealed and saved, and [private] wiped: a new file, then renamed over the
+    // old, so it's never half written. A Keystore key that no longer seals goes
+    // only when replacing: what it sealed goes with it.
+    private fun save(private: ByteArray, public: String, replacing: Boolean): Saved {
         val key = try {
             val sealed = try {
                 vault.seal(private)

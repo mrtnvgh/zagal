@@ -69,7 +69,7 @@ internal fun fileName(given: String?, now: Long): String = clean(given) ?: "file
 internal fun tooBig(name: String) = "$name is over ${PUT_LIMIT shr 20} MB, the most herdr-core takes in one file"
 
 /** Up to `limit` bytes (InputStream.readNBytes is API 33). */
-private fun java.io.InputStream.readAtMost(limit: Int): ByteArray {
+internal fun java.io.InputStream.readAtMost(limit: Int): ByteArray {
     val out = ByteArrayOutputStream()
     val buffer = ByteArray(64 shl 10)
     while (out.size() < limit) {
@@ -87,7 +87,7 @@ internal fun named(given: String?, ext: String, now: Long): String {
 }
 
 /** Its name and size, as its provider gives them (either may be missing). */
-private fun about(resolver: ContentResolver, uri: Uri): Pair<String?, Long?> = runCatching {
+internal fun about(resolver: ContentResolver, uri: Uri): Pair<String?, Long?> = runCatching {
     resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
         if (!c.moveToFirst()) return@use null
         c.getString(0) to (if (c.isNull(1)) null else c.getLong(1))

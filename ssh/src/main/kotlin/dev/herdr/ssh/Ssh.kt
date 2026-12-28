@@ -1,4 +1,4 @@
-// SSH for the phone: one ed25519 key per install (PhoneKey), and `hc connect`
+// SSH for the phone: one key per install (PhoneKey), and `hc connect`
 // over an exec channel (no PTY) as the byte stream the protocol client uses.
 
 package dev.herdr.ssh
@@ -42,6 +42,12 @@ sealed class Refused(cause: JSchException) : Exception(cause.message, cause) {
     class HostKeyChanged(cause: JSchException) : Refused(cause)
 }
 
+/** A key to import is encrypted, and came without its passphrase. */
+class KeyPassphraseRequiredException : Exception("This key is encrypted. Enter its passphrase to import it.")
+
+/** What was given to import isn't a private key that can be used; the message says why. */
+class InvalidKeyException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
 /** A host's key (base64), with its SHA256 fingerprint as `ssh-keygen -l` prints it and its type. */
 data class Seen(val hostKey: String, val fingerprint: String, val hostKeyType: String)
 
@@ -60,6 +66,12 @@ internal fun fingerprint(blob: ByteArray): String =
     )
 
 private const val TAG = "HerdrSsh"
+
+/** The most a private key to import can be: the biggest RSA ones are far under it. */
+private const val KEY_LIMIT = 64 * 1024
+
+/** How a public key's one line starts, its type first. */
+private val PUBLIC_KEY = listOf("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-", "sk-ssh-", "ssh-dss ", "ssh-ed448 ")
 
 /** What a host without herdr-core answers [Ssh.CONNECT] with. */
 private const val NOT_INSTALLED = "herdr-core is not installed here"
@@ -150,6 +162,101 @@ object Ssh {
         pair.dispose()
         private to public
     }
+
+    /**
+     * An existing private key, in any format JSch reads (OpenSSH, PEM, PKCS#8,
+     * PuTTY), as [generateKey] gives a new one: no longer encrypted, for
+     * [PhoneKey] to seal. Throws [KeyPassphraseRequiredException] or
+     * [InvalidKeyException]; neither is logged, being about what was typed.
+     * [privateKey] and [passphrase] stay the caller's to wipe.
+     */
+    internal fun parseKey(privateKey: ByteArray, passphrase: ByteArray?, comment: String): Pair<ByteArray, String> {
+        if (privateKey.size > KEY_LIMIT) throw InvalidKeyException("That's too big to be an SSH private key.")
+        val normalized = normalized(privateKey)
+        val pass = passphrase?.copyOf()
+        try {
+            if (normalized.isEmpty()) throw InvalidKeyException("There's no key here. Paste a private key or pick its file.")
+            if (isPublicKey(normalized)) {
+                throw InvalidKeyException("That looks like a public key. Paste or pick the private key file instead.")
+            }
+            val pair = readingKey { KeyPair.load(JSch(), normalized, null) }
+            try {
+                if (pair.isEncrypted) {
+                    if (pass == null || pass.isEmpty()) throw KeyPassphraseRequiredException()
+                    if (!readingKey { pair.decrypt(pass) }) throw InvalidKeyException("Wrong passphrase for this key.")
+                }
+                return readingKey { written(pair, comment) }
+            } finally {
+                pair.dispose()
+            }
+        } finally {
+            normalized.fill(0)
+            pass?.fill(0)
+        }
+    }
+
+    /** JSch throws anything (an index out of bounds, a null) at what it can't parse. */
+    private inline fun <T> readingKey(block: () -> T): T =
+        try {
+            block()
+        } catch (e: Exception) {
+            throw InvalidKeyException("This isn't a private key Zagal can read.", e)
+        }
+
+    /**
+     * [pair]'s private half and public line, once the private half is known to
+     * load again as the same key. In OpenSSH's own format: JSch's PEM writer
+     * can't do Ed25519 or Ed448, nor any key that was read from PKCS#8.
+     */
+    private fun written(pair: KeyPair, comment: String): Pair<ByteArray, String> {
+        val public = ByteArrayOutputStream().also { pair.writePublicKey(it, comment) }.toString("UTF-8").trim()
+        check(public.isNotEmpty()) { "no public half" }
+        fingerprintOf(public)
+        val out = SecretOutput()
+        val private = try {
+            pair.writeOpenSSHv1PrivateKey(out, null)
+            out.toByteArray()
+        } finally {
+            out.wipe()
+        }
+        try {
+            val again = KeyPair.load(JSch(), private, null)
+            try {
+                check(!again.isEncrypted && again.publicKeyBlob.contentEquals(pair.publicKeyBlob)) { "it doesn't load back" }
+            } finally {
+                again.dispose()
+            }
+        } catch (e: Exception) {
+            private.fill(0)
+            throw e
+        }
+        return private to public
+    }
+
+    /** Unix line ends, nothing blank around it and one line end after; empty when it was all blank. A copy: wipe it. */
+    private fun normalized(key: ByteArray): ByteArray {
+        val blank = { b: Byte -> b in 0..' '.code }
+        val start = key.indexOfFirst { !blank(it) }
+        if (start < 0) return ByteArray(0)
+        val end = key.indexOfLast { !blank(it) } + 1
+        val out = SecretOutput(end - start + 1)
+        for (i in start until end) {
+            when (key[i]) {
+                CR -> if (key[i + 1] != LF) out.write(LF.toInt())
+                else -> out.write(key[i].toInt())
+            }
+        }
+        out.write(LF.toInt())
+        return out.toByteArray().also { out.wipe() }
+    }
+
+    private const val CR = '\r'.code.toByte()
+    private const val LF = '\n'.code.toByte()
+
+    /** Whether a [normalized] key is one line that starts as a public key does. */
+    private fun isPublicKey(key: ByteArray): Boolean =
+        key.indexOf(LF) == key.lastIndex &&
+            String(key, 0, minOf(key.size, 16), Charsets.US_ASCII).let { start -> PUBLIC_KEY.any(start::startsWith) }
 
     /**
      * The host's key, without logging in: the key exchange runs and the
@@ -408,6 +515,11 @@ private class ChannelDuplex(
 
 /** How long the exit status may trail the output's end. */
 private const val EXIT_WAIT_NS = 1_000_000_000L
+
+/** Holds a secret while it's written; [wipe] it after. Roomy, so growing doesn't leave copies behind. */
+private class SecretOutput(size: Int = KEY_LIMIT) : ByteArrayOutputStream(size) {
+    fun wipe() = buf.fill(0)
+}
 
 /** The start of what a command said on stderr; the rest is dropped. */
 internal class Errors(private val limit: Int = 2048) : OutputStream() {

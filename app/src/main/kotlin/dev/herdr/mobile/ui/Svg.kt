@@ -106,6 +106,7 @@ object Lucide {
     val Check @Composable get() = svgPainter("lucide/check.svg")
     val Plug @Composable get() = svgPainter("lucide/plug.svg")
     val Eye @Composable get() = svgPainter("lucide/eye.svg")
+    val Upload @Composable get() = svgPainter("lucide/upload.svg")
     val RefreshCw @Composable get() = svgPainter("lucide/refresh-cw.svg")
     val ImagePlus @Composable get() = svgPainter("lucide/image-plus.svg")
     val Paperclip @Composable get() = svgPainter("lucide/paperclip.svg")

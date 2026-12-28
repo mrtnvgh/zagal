@@ -48,6 +48,7 @@ import herdr.core.PlaceGit
 import herdr.core.Repo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -275,6 +276,17 @@ class SettingsViewModel(
             }
         }
     }
+
+    /**
+     * A key you already have in place of this one: then every host logs in with
+     * it. Throws what's wrong with it, for the dialog to say; the key there was
+     * is kept then. Run here, not in the dialog: once it's saved the hosts are
+     * told, whether or not the dialog is still there.
+     */
+    suspend fun importKey(privateKey: String, passphrase: String? = null) = viewModelScope.async {
+        key.importKey(privateKey, passphrase)
+        live.keyChanged()
+    }.await()
 
     /** Adds `user@host[:port]` (it connects once added); false when it isn't one. */
     fun addHost(target: String): Boolean {

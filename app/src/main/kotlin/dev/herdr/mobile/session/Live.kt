@@ -243,8 +243,8 @@ class Live(
 
     /**
      * The phone's key is there but can't be opened: no host connects until it
-     * can ([retryKey]) or you agree to a new one (`PhoneKey.regenerate`, then
-     * [keyChanged]). Never retried in a loop.
+     * can ([retryKey]) or you agree to another one (`PhoneKey.regenerate`
+     * or `PhoneKey.importKey`, then [keyChanged]). Never retried in a loop.
      */
     val keyProblem: StateFlow<KeyUnreadableException?> = _keyProblem
 
@@ -351,7 +351,7 @@ class Live(
         if (_keyProblem.value != null) scope.launch { if (readKey() && _keyProblem.value != null) keyChanged() }
     }
 
-    /** The phone has a key it can use (a new one, or this one again): every host logs in with it. */
+    /** The phone has a key it can use (a new one, an imported one, or this one again): every host logs in with it. */
     fun keyChanged() {
         _keyProblem.value = null
         links.value.values.forEach { it.reconnect() }

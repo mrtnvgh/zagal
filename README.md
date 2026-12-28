@@ -77,8 +77,9 @@ which one to update.
 
 ## Security
 
-- The phone's SSH key is ed25519, generated on the phone. Its private half
-  is encrypted with AES-GCM under a key the
+- The phone's SSH key is ed25519, generated on the phone, unless you import
+  one you already have in Settings. Its private half is encrypted with
+  AES-GCM under a key the
   [Android Keystore](https://developer.android.com/privacy-and-security/keystore)
   holds and never lets out. Showing the private key in Settings takes a
   fingerprint or screen-lock check
