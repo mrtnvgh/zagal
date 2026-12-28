@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,6 +46,7 @@ import dev.herdr.mobile.DialogState
 import dev.herdr.mobile.session.Connection
 import dev.herdr.mobile.session.Machine
 import dev.herdr.mobile.session.MachineState
+import herdr.core.AgentAlert
 import herdr.core.Attention
 import kotlinx.coroutines.delay
 
@@ -83,6 +85,45 @@ fun StatusMark(attention: Attention?, compact: Boolean = false) {
         Attention.Done -> Box(label.padding(horizontal = 3.dp).size(8.dp).clip(CircleShape).background(herdr.done))
         Attention.Idle -> Box(label.padding(horizontal = 3.dp).size(8.dp).border(1.5.dp, herdr.idle, CircleShape))
         null -> Box(Modifier.padding(horizontal = 3.dp).size(8.dp))
+    }
+}
+
+/** Finished itself, its helpers still work: "zzz", as the desktop's agents list. */
+@Composable
+fun WaitingMark() {
+    Text(
+        "zzz",
+        Modifier.semantics { contentDescription = "Waiting on helpers" },
+        color = herdr.accent,
+        fontSize = 10.sp,
+        lineHeight = 14.sp,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+    )
+}
+
+/** What an alert's pill and mark are drawn in: moving is only news, the rest needs you. */
+@Composable
+fun tone(alert: AgentAlert): Color = if (alert.kind == AgentAlert.Kind.Moving) herdr.working else herdr.blocked
+
+/**
+ * An agent's mark in its team (herdr-agents-sidebar `mark`): needs you first,
+ * then waiting on its helpers, then its own. A helper that settled gets a
+ * check, or a dot in its alert's color if it has one: it's done working for
+ * its lead, not waiting for you to look.
+ */
+@Composable
+fun TeamMark(state: Attention?, waiting: Boolean, helper: Boolean, alert: AgentAlert?) {
+    val settled = helper && (state == Attention.Idle || state == Attention.Done)
+    when {
+        state == Attention.Blocked -> StatusMark(state, compact = true)
+        waiting -> WaitingMark()
+        settled && alert != null -> Box(
+            Modifier.padding(horizontal = 3.dp).size(8.dp).clip(CircleShape).background(tone(alert))
+                .semantics { contentDescription = alert.text },
+        )
+        settled -> Icon(Lucide.Check, "Finished", Modifier.size(14.dp), tint = herdr.done)
+        else -> StatusMark(state, compact = true)
     }
 }
 

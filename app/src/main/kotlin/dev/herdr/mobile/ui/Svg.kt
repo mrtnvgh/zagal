@@ -110,4 +110,6 @@ object Lucide {
     val ImagePlus @Composable get() = svgPainter("lucide/image-plus.svg")
     val Paperclip @Composable get() = svgPainter("lucide/paperclip.svg")
     val File @Composable get() = svgPainter("lucide/file.svg")
+    val Clock @Composable get() = svgPainter("lucide/clock.svg")
+    val Maximize @Composable get() = svgPainter("lucide/maximize.svg")
 }

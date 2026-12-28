@@ -193,7 +193,7 @@ private fun RemoveWorktree(space: Space, repo: Repo, home: String, vm: LayoutVie
                     error = "It changed since this opened. Remove again removes it anyway."
                     return@guarded
                 }
-                // The space closes first, and this dialog with it.
+                // The space closes with it, and this dialog.
                 vm.removeWorktree(space, repo, seen(was, now).force)
                 onClose()
             }

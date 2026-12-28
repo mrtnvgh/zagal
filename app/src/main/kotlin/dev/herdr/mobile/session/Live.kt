@@ -6,35 +6,34 @@
 
 package dev.herdr.mobile.session
 
+import dev.herdr.ssh.KeyUnreadableException
 import dev.herdr.ssh.PhoneKey
-import dev.herdr.ssh.Refused
 import dev.herdr.ssh.Seen
 import dev.herdr.ssh.Ssh
 import dev.herdr.ssh.Target
 import herdr.core.Client
-import herdr.core.ConnectionState
-import herdr.core.MismatchError
 import herdr.core.Reach
 import herdr.core.SessionSnapshot
-import herdr.core.connect
+import herdr.core.machineOf
+import herdr.core.memberOf
+import herdr.core.qualify
+import herdr.core.teamOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import herdr.core.Connection as CoreConnection
+import herdr.core.Machine as CoreMachine
 
 /** A new host's key, fetched without logging in, for you to check before anything is sent to it. */
 sealed interface Probe {
@@ -75,15 +74,134 @@ private fun stateOf(reach: Reach) = when (reach) {
 /** What a host is called on screen: `alpha` for `dev@alpha.local`. */
 fun shortName(host: Host) = host.host.removeSuffix(".local")
 
+/** How the phone reaches a core: a host's own (`machine` null), or one its host's core names. */
+private data class Via(val host: String, val machine: String?)
+
 /**
- * Every host's snapshot as one session. A machine one host's core reaches
- * that the phone also connects to directly shows once: directly.
+ * Which way each core shows, by core id: directly when the phone connects to
+ * it, else through the first host that reaches it. Names don't say: a host can
+ * call a machine whatever it likes (`hc machine add tryol-server --name server`).
+ */
+private class Ways(snaps: List<Pair<Host, SessionSnapshot>>) {
+    private val via = LinkedHashMap<String, Via>()
+
+    /** Cores the phone connects to, by name, for a machine whose core id isn't known. */
+    private val direct = HashSet<String>()
+
+    /** Hosts whose core another host already is (the same machine added twice). */
+    private val doubles = HashSet<String>()
+
+    init {
+        val up = snaps.filter { it.second.connection == CoreConnection.Connected }
+        for ((h, s) in up) {
+            val core = s.core ?: continue
+            direct += core.name
+            if (core.id.isNotEmpty() && via.putIfAbsent(core.id, Via(h.id, null)) != null) doubles += h.id
+        }
+        val far = up.filter { it.first.id !in doubles }
+            .flatMap { (h, s) -> s.machines.filter { !it.local && it.id.isNotEmpty() }.map { it to Via(h.id, it.name) } }
+        for ((m, way) in far.sortedBy { it.first.state != Reach.Connected }) via.putIfAbsent(m.id, way)
+    }
+
+    private fun id(s: SessionSnapshot, machine: String?): String? =
+        (if (machine == null) s.core?.id else s.machines.find { !it.local && it.name == machine }?.id)?.ifEmpty { null }
+
+    /** Whether `machine` shows as `h`'s, not some other way. */
+    fun shown(h: Host, s: SessionSnapshot, machine: String?): Boolean {
+        if (h.id in doubles) return false
+        // A host that's down keeps its row, to connect it again from.
+        if (machine == null && s.connection != CoreConnection.Connected) return true
+        val id = id(s, machine) ?: return machine == null || machine !in direct
+        return (via[id] ?: return true) == Via(h.id, machine)
+    }
+
+    /** An address as `h`'s core says it, app-wide: the same whichever host names it. */
+    fun ref(h: Host, s: SessionSnapshot, address: String): String {
+        val machine = machineOf(address)
+        // One this core has no name for stays under its core's id, which another host may know.
+        val way = via[id(s, machine) ?: machine] ?: return ref(h.id, address)
+        return ref(way.host, qualify(address.substringAfterLast('/'), way.machine))
+    }
+}
+
+/**
+ * Every host's snapshot as one session. A machine the phone reaches several
+ * ways shows once: directly if it can. Teams are put together here, across
+ * hosts: a helper started on, or moved to, another machine is still its lead's.
  */
 internal fun merge(snaps: List<Pair<Host, SessionSnapshot>>, idle: Boolean): Session {
-    val direct = snaps.filter { it.second.connection == CoreConnection.Connected }.mapNotNull { it.second.core?.name }.toSet()
-    val several = snaps.size > 1
-    fun shown(machine: String?) = machine == null || machine !in direct
+    val ways = Ways(snaps)
     val states = snaps.map { it.second.connection }
+    fun CoreMachine.label(h: Host, s: SessionSnapshot) = if (local) s.core?.name ?: shortName(h) else name
+    val machines = snaps.flatMap { (h, s) ->
+        // Every machine is reached through its host's link: while that's down, so are they.
+        val link = when (s.connection) {
+            CoreConnection.Connected -> null
+            CoreConnection.Lost -> MachineState.Lost
+            else -> MachineState.Connecting
+        }
+        s.machines.filter { ways.shown(h, s, if (it.local) null else it.name) }.map {
+            Machine(
+                host = h.id,
+                name = if (it.local) null else it.name,
+                label = it.label(h, s),
+                state = link ?: if (it.local) MachineState.Connected else stateOf(it.state),
+                // While the host's link is down, that's the news, not the machine.
+                problem = it.reason.takeIf { _ -> link == null && !it.local },
+                since = it.sinceMs.takeIf { _ -> link == null && !it.local },
+            )
+        }
+    }
+    val several = machines.size > 1
+    val spaces = snaps.flatMap { (h, s) ->
+        s.spaces.withIndex().filter { ways.shown(h, s, it.value.machine) }.map { (i, sp) ->
+            Space(
+                id = ref(h.id, sp.id),
+                host = h.id,
+                name = sp.name,
+                machine = sp.machine,
+                // The desktop's own choice lives in its app state, not the core.
+                avatar = i,
+                tabs = sp.tabs.map { Tab(ref(h.id, it.id), it.name, it.terminals.map { t -> ways.ref(h, s, t) }) },
+                given = sp.given,
+                folder = sp.folder,
+            )
+        }
+    }
+    // Where a layout puts a terminal that shows as another host's.
+    val places = spaces.flatMap { sp -> sp.tabs.flatMap { tab -> tab.terminals.map { it to (sp.id to tab.id) } } }.toMap()
+    val live = snaps.flatMap { (h, s) ->
+        val away = s.machines.filter { !it.local && it.state != Reach.Connected }.mapTo(HashSet()) { it.name }
+        s.terminals.filter { ways.shown(h, s, it.machine) }.map { t ->
+            val address = ref(h.id, t.address)
+            val place = places[address].takeIf { t.space == null }
+            val shown = Terminal(
+                address = address,
+                host = h.id,
+                machine = t.machine ?: if (several) s.core?.name ?: shortName(h) else null,
+                name = t.agent ?: t.name ?: t.program,
+                title = t.detail,
+                agent = t.status != null || t.shown.agent || t.attention != null,
+                program = t.shown,
+                attention = t.attention,
+                since = t.statusMs,
+                space = t.space?.let { ref(h.id, it) } ?: place?.first,
+                tab = t.tab?.let { ref(h.id, it) } ?: place?.second,
+                pinned = t.pinned,
+                on = t.machine,
+                given = t.name,
+                parent = t.parent?.let { ways.ref(h, s, it) },
+                placed = t.placed || place != null,
+                offline = s.connection != CoreConnection.Connected || t.machine in away,
+                cwd = t.cwd,
+                facts = t.facts,
+                alert = t.alert,
+            )
+            // What a host that's down last said counts for nothing when another still reaches the machine.
+            val stale = s.connection != CoreConnection.Connected && ways.ref(h, s, t.address) != address
+            shown to if (stale) null else memberOf(t, address, shown.parent, shown.offline)
+        }
+    }
     return Session(
         host = when {
             snaps.isEmpty() -> ""
@@ -97,195 +215,11 @@ internal fun merge(snaps: List<Pair<Host, SessionSnapshot>>, idle: Boolean): Ses
             states.any { it == CoreConnection.Connected } -> Connection.Partial
             else -> Connection.Lost
         },
-        machines = snaps.flatMap { (h, s) ->
-            // Every machine is reached through its host's link: while that's down, so are they.
-            val link = when (s.connection) {
-                CoreConnection.Connected -> null
-                CoreConnection.Lost -> MachineState.Lost
-                else -> MachineState.Connecting
-            }
-            s.machines.filter { it.local || shown(it.name) }.map {
-                Machine(
-                    host = h.id,
-                    name = if (it.local) null else it.name,
-                    label = if (it.local) s.core?.name ?: shortName(h) else it.name,
-                    state = link ?: if (it.local) MachineState.Connected else stateOf(it.state),
-                    // While the host's link is down, that's the news, not the machine.
-                    problem = it.reason.takeIf { _ -> link == null && !it.local },
-                    since = it.sinceMs.takeIf { _ -> link == null && !it.local },
-                )
-            }
-        },
-        spaces = snaps.flatMap { (h, s) ->
-            s.spaces.withIndex().filter { shown(it.value.machine) }.map { (i, sp) ->
-                Space(
-                    id = ref(h.id, sp.id),
-                    host = h.id,
-                    name = sp.name,
-                    machine = sp.machine,
-                    // The desktop's own choice lives in its app state, not the core.
-                    avatar = i,
-                    tabs = sp.tabs.map { Tab(ref(h.id, it.id), it.name, it.terminals.map { t -> ref(h.id, t) }) },
-                    given = sp.given,
-                    folder = sp.folder,
-                )
-            }
-        },
-        terminals = snaps.flatMap { (h, s) ->
-            s.terminals.filter { shown(it.machine) }.map { t ->
-                Terminal(
-                    address = ref(h.id, t.address),
-                    host = h.id,
-                    machine = t.machine ?: if (several) s.core?.name ?: shortName(h) else null,
-                    name = t.agent ?: t.name ?: t.program,
-                    title = t.detail,
-                    agent = t.agent != null,
-                    program = t.shown,
-                    attention = t.attention,
-                    since = t.statusMs,
-                    space = t.space?.let { ref(h.id, it) },
-                    tab = t.tab?.let { ref(h.id, it) },
-                    pinned = t.pinned,
-                )
-            }
-        },
+        machines = machines,
+        spaces = spaces,
+        terminals = live.map { it.first },
+        team = teamOf(live.mapNotNull { it.second }),
     )
-}
-
-/** One host: its SSH connection, its client and its core session, retried with backoff. */
-private class Link(
-    val id: String,
-    private val store: Store,
-    private val key: PhoneKey,
-    private val localNetwork: StateFlow<Boolean>,
-    private val scope: CoroutineScope,
-) {
-    val core = herdr.core.Session(scope)
-    val client = MutableStateFlow<Client?>(null)
-    val problem = MutableStateFlow<Throwable?>(null)
-    val probe = MutableStateFlow<Probe?>(null)
-    val password = MutableStateFlow<Boolean?>(null)
-
-    private var attempt = 0
-    private var job: Job? = null
-    private var opening = false
-    private var closed = false
-    private var closeCurrent: (() -> Unit)? = null
-
-    private fun host() = store.hosts.value.find { it.id == id }
-
-    /** Connects now, dropping the connection in hand. */
-    fun reconnect() {
-        if (closed) return
-        job?.cancel()
-        closeCurrent?.invoke()
-        closeCurrent = null
-        client.value = null
-        problem.value = null
-        // Asked again if the key's still refused: the host's setup may have changed.
-        password.value = null
-        restart()
-    }
-
-    /**
-     * The app is in front again: a link that's down tries now, unless it
-     * waits on you (a new host's key to trust, a key to install, a changed
-     * host key): trying again would only spend a login attempt.
-     */
-    fun wake() {
-        if (closed || opening || client.value != null) return
-        val p = problem.value
-        if (probe.value is Probe.Got || p is Refused || p is MismatchError) return
-        restart()
-    }
-
-    private fun restart() {
-        attempt = 0
-        job?.cancel()
-        job = scope.launch { start() }
-    }
-
-    fun close() {
-        closed = true
-        job?.cancel()
-        closeCurrent?.invoke()
-        client.value = null
-        core.dispose()
-    }
-
-    private suspend fun start() {
-        val host = host() ?: return
-        // Blocked by Android: waits for the permission (Live wakes it), no retries.
-        if (!localNetwork.value && isLocal(host.host)) {
-            problem.value = LocalNetworkBlocked()
-            return
-        }
-        // Allowed now; a new host's key fetch doesn't clear problems itself.
-        if (problem.value is LocalNetworkBlocked) problem.value = null
-        if (host.hostKey == null) return probe(host)
-        opening = true
-        try {
-            open(host)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            problem.value = e
-            // A refused key, a changed host key or a core to update won't fix itself by retrying.
-            when (e) {
-                is Refused.Key -> askPassword(host)
-                is Refused.HostKeyChanged, is MismatchError -> {}
-                else -> retry()
-            }
-        } finally {
-            opening = false
-        }
-    }
-
-    // Whether the key can be installed with a password from here, or by hand only.
-    private suspend fun askPassword(host: Host) {
-        if (password.value != null) return
-        password.value = runCatching { Ssh.takesPassword(host.target, checkNotNull(host.hostKey)) }
-            .getOrDefault(false)
-    }
-
-    private suspend fun open(host: Host) {
-        core.connecting()
-        val duplex = Ssh.open(host.target, key, checkNotNull(host.hostKey))
-        closeCurrent = { duplex.close() }
-        if (closed) return duplex.close()
-        val next = connect(duplex)
-        scope.launch {
-            next.state.first { it == ConnectionState.Lost }
-            if (client.value === next) client.value = null
-            if (!closed) retry()
-        }
-        core.use(next)
-        client.value = next
-        attempt = 0
-        problem.value = null
-    }
-
-    private fun retry() {
-        job?.cancel()
-        // 1s, 2s, 4s … up to 30s; coming back to the app tries at once.
-        val wait = minOf(30_000L, 1000L shl minOf(attempt++, 15))
-        job = scope.launch {
-            delay(wait)
-            start()
-        }
-    }
-
-    private suspend fun probe(host: Host) {
-        if (probe.value is Probe.Got) return
-        probe.value = Probe.Fetching
-        probe.value = try {
-            Probe.Got(Ssh.probe(host.target))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Probe.Failed(e.reason)
-        }
-    }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -293,23 +227,56 @@ class Live(
     private val store: Store,
     private val key: PhoneKey,
     private val localNetwork: LocalNetwork,
+    networks: Networks,
     private val scope: CoroutineScope,
 ) {
     private val links = MutableStateFlow<Map<String, Link>>(emptyMap())
 
+    private val _keyProblem = MutableStateFlow<KeyUnreadableException?>(null)
+
+    /**
+     * The phone's key is there but can't be opened: no host connects until it
+     * can ([retryKey]) or you agree to a new one (`PhoneKey.regenerate`, then
+     * [keyChanged]). Never retried in a loop.
+     */
+    val keyProblem: StateFlow<KeyUnreadableException?> = _keyProblem
+
+    private val dial = object : Dial {
+        override suspend fun open(host: Host) = Ssh.open(host.target, key, checkNotNull(host.hostKey))
+        override suspend fun probe(host: Host) = Ssh.probe(host.target)
+        override suspend fun takesPassword(host: Host) = Ssh.takesPassword(host.target, checkNotNull(host.hostKey))
+        override fun keyUnreadable(e: KeyUnreadableException) {
+            _keyProblem.value = e
+        }
+    }
+
     init {
         // Allowed at last: the hosts it blocked connect now.
-        scope.launch { localNetwork.allowed.collect { if (it) foreground() } }
+        scope.launch { localNetwork.allowed.collect { if (it) wake() } }
+        // Wi-Fi ↔ mobile: at once, instead of when a keepalive or the backoff notices.
+        scope.launch {
+            val switch = NetworkSwitch()
+            networks.current.collect {
+                when (switch.to(it)) {
+                    NetworkMove.None -> {}
+                    NetworkMove.Wake -> wake()
+                    NetworkMove.Redial -> links.value.values.forEach { l -> l.redial() }
+                }
+            }
+        }
         // A link per host that's on, made (and connecting) as hosts are added or switched on.
         scope.launch {
             store.hosts.collect { hosts ->
                 val had = links.value
                 val want = hosts.filter { !it.off }
                 for ((id, l) in had) if (want.none { it.id == id }) l.close()
-                links.value = want.associate { h -> h.id to (had[h.id] ?: Link(h.id, store, key, localNetwork.allowed, scope).also { it.reconnect() }) }
+                links.value = want.associate { h -> h.id to (had[h.id] ?: link(h.id).also { it.reconnect() }) }
+                look()
             }
         }
     }
+
+    private fun link(id: String) = Link(id, { store.hosts.value.find { it.id == id } }, dial, localNetwork.allowed, scope)
 
     // Each link's `each`, as (host id, value) pairs, following hosts coming and going.
     private fun <T> perLink(each: (Link) -> Flow<T>): Flow<List<Pair<String, T>>> = links.flatMapLatest { ls ->
@@ -317,14 +284,18 @@ class Live(
         else combine(ls.values.map { l -> each(l).map { l.id to it } }) { it.toList() }
     }
 
+    // A link that failed (and waits to retry, or on you) counts as lost, not connecting;
+    // one dialing again isn't lost because the connection it replaces just closed.
+    private fun connection(s: SessionSnapshot, problem: Throwable?, phase: Dialer.Phase) = when {
+        s.connection == CoreConnection.Connected -> s.connection
+        problem != null -> CoreConnection.Lost
+        phase == Dialer.Phase.Trying -> CoreConnection.Connecting
+        else -> s.connection
+    }
+
     /** What the screens draw. */
-    // A link that failed (and waits to retry, or on you) counts as lost, not connecting.
     val session: StateFlow<Session> = combine(
-        perLink { l ->
-            combine(l.core.snapshot, l.problem) { s, p ->
-                if (p != null && s.connection != CoreConnection.Connected) s.copy(connection = CoreConnection.Lost) else s
-            }
-        },
+        perLink { l -> combine(l.core.snapshot, l.problem, l.phase) { s, p, ph -> s.copy(connection = connection(s, p, ph)) } },
         store.hosts,
         store.loaded,
     ) { snaps, hosts, loaded ->
@@ -334,7 +305,9 @@ class Live(
 
     /** Each host's link, by id, for Settings. */
     val hostStates: StateFlow<Map<String, HostState>> = perLink { l ->
-        combine(l.core.snapshot, l.problem, l.probe, l.password) { s, p, pr, pw -> HostState(s.connection, p, password = pw, probe = pr, version = s.core?.version) }
+        combine(l.core.snapshot, l.problem, l.probe, l.password, l.phase) { s, p, pr, pw, ph ->
+            HostState(connection(s, p, ph), p, password = pw, probe = pr, version = s.core?.version)
+        }
     }.map { it.toMap() }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
     /** The host's client while it's connected, for screens that call or attach. */
@@ -349,14 +322,53 @@ class Live(
 
     /** Makes the phone's key if there's none yet (the hosts connect as they load). */
     fun boot() {
-        scope.launch { runCatching { key.publicKey() } }
+        scope.launch { readKey() }
     }
 
-    /** The app opened or came back to the front: every host that's down tries now. */
-    fun foreground() = links.value.values.forEach { it.wake() }
+    /** Opens the phone's key; false when it can't be ([keyProblem] says why). */
+    private suspend fun readKey(): Boolean = try {
+        key.publicKey()
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: KeyUnreadableException) {
+        _keyProblem.value = e
+        false
+    } catch (_: Exception) {
+        // Couldn't make or save a first one: the login says so.
+        true
+    }
 
-    /** The phone's key changed: every host logs in again with it. */
-    fun reconnectAll() = links.value.values.forEach { it.reconnect() }
+    /** One more try at a key that couldn't be opened: the hosts log in with it once more, or it's still [keyProblem]. */
+    fun retryKey() {
+        if (_keyProblem.value != null) scope.launch { if (readKey() && _keyProblem.value != null) keyChanged() }
+    }
+
+    /** The phone has a key it can use (a new one, or this one again): every host logs in with it. */
+    fun keyChanged() {
+        _keyProblem.value = null
+        links.value.values.forEach { it.reconnect() }
+    }
+
+    private fun wake() = links.value.values.forEach { it.wake() }
+
+    /** Whether the app is in front: what's on its screen only counts as seen then. */
+    private var front = false
+
+    /** The app opened or came back to the front: every host that's down tries now, and what's on screen is seen again. */
+    fun onAppForeground() {
+        front = true
+        look()
+        wake()
+        // The Keystore can fail for a moment: one try each time the app opens.
+        retryKey()
+    }
+
+    /** The app is out of sight: a terminal left open isn't being looked at, so what finishes there is still news. */
+    fun onAppBackground() {
+        front = false
+        look()
+    }
 
     /** Connects to `id` again now. */
     fun reconnect(id: String) {
@@ -395,10 +407,19 @@ class Live(
     /** The terminals on screen now (app-wide addresses). */
     val visible: StateFlow<Set<String>> = _visible
 
-    /** What's on screen counts as seen: a done agent stops asking for attention. */
+    /** What the terminal screen has open, looked at or not. */
+    private var open = emptyList<String>()
+
+    /** What's on screen counts as seen: a done agent stops asking for attention. Only while the app is in front. */
     fun setVisible(addresses: List<String>) {
-        _visible.value = addresses.toSet()
-        val byHost = addresses.groupBy(::hostOf)
+        open = addresses
+        look()
+    }
+
+    private fun look() {
+        val seen = open.takeIf { front }.orEmpty()
+        _visible.value = seen.toSet()
+        val byHost = seen.groupBy(::hostOf)
         for ((id, l) in links.value) l.core.setVisible(byHost[id].orEmpty().map(::localOf))
     }
 

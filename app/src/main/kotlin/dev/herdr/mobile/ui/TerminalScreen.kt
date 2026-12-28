@@ -7,7 +7,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -48,6 +51,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,6 +67,7 @@ import dev.herdr.mobile.session.Terminal
 import dev.herdr.mobile.session.agents
 import dev.herdr.mobile.session.localOf
 import herdr.core.Attention
+import herdr.core.rollup
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -121,6 +126,8 @@ fun TerminalScreen(
         vm.setVisible(if (address.isEmpty()) emptyList() else listOf(address))
         onDispose { vm.setVisible(emptyList()) }
     }
+    // Leaving the screen gives the terminal back its own size.
+    DisposableEffect(host) { onDispose { host.observeAll() } }
     // A terminal that's gone (its tab closed) frees its view once there's nothing to show.
     LaunchedEffect(address) { if (address.isEmpty()) host.release() }
 
@@ -144,7 +151,10 @@ fun TerminalScreen(
                     else Icon(Lucide.SquareTerminal, null, Modifier.size(20.dp))
                 }
             },
-            actions = { machine?.let { MachineBadge(it) } },
+            actions = {
+                if (address.isNotEmpty()) SizePill(host)
+                machine?.let { MachineBadge(it) }
+            },
             expandedHeight = 44.dp,
         )
 
@@ -155,7 +165,11 @@ fun TerminalScreen(
             photos = { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
             files = { files.launch(arrayOf("*/*")) },
         )
-        if (space != null) TabStrip(space, session, address, vm, attach.takeIf { address.isNotEmpty() })
+        // The tablet has no bar on top: the pill sits by the tabs, or on its own without any.
+        if (space != null) TabStrip(space, session, address, vm, attach.takeIf { address.isNotEmpty() }, host.takeIf { !header && address.isNotEmpty() })
+        else if (!header && address.isNotEmpty()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { SizePill(host) }
+        val panes = space?.tabs?.find { address in it.terminals }?.terminals.orEmpty().mapNotNull { a -> session.terminals.find { it.address == a } }
+        if (panes.size > 1) PaneStrip(panes, address, vm::select)
 
         // Lifted by exactly what the keyboard covers, so the terminal's key bar
         // sits right on top of it.
@@ -164,6 +178,7 @@ fun TerminalScreen(
                 val colors = herdr
                 val state by host.state.collectAsStateWithLifecycle()
                 val sending by host.sending.collectAsStateWithLifecycle()
+                val refused by host.refused.collectAsStateWithLifecycle()
                 Box(Modifier.fillMaxSize()) {
                     // A view per terminal: another tab's address makes (or reuses) its own.
                     key(address) {
@@ -174,7 +189,7 @@ fun TerminalScreen(
                         )
                     }
                     val label = sending ?: when (val s = state) {
-                        PaneState.Live -> null
+                        PaneState.Live -> if (refused) "watching only: tap Observe to type here" else null
                         PaneState.Waiting -> "connecting…"
                         PaneState.Attaching -> "attaching…"
                         is PaneState.Ended -> s.why
@@ -208,6 +223,71 @@ fun TerminalScreen(
     }
 }
 
+/**
+ * Whose size the terminal has: watched at its own (Observe), or taken over
+ * and fitted to this screen (Fit), which is also what typing takes. A tap switches.
+ */
+@Composable
+private fun SizePill(host: TerminalHost) {
+    val observing by host.observing.collectAsStateWithLifecycle()
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        onClick = { if (observing) host.takeOver() else host.observeAll() },
+        modifier = Modifier.padding(horizontal = 8.dp).testTag("size-pill").semantics {
+            stateDescription = if (observing) "Watching at its own size" else "Fitted to this screen"
+        },
+        shape = CircleShape,
+        color = if (observing) scheme.surfaceContainerHighest else scheme.primary,
+        contentColor = if (observing) scheme.onSurfaceVariant else scheme.onPrimary,
+    ) {
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(if (observing) Lucide.Eye else Lucide.Maximize, null, Modifier.size(14.dp))
+            Text(if (observing) "Observe" else "Fit", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        }
+    }
+}
+
+/** A split tab's panes, one of them on screen: the phone shows one at a time. */
+@Composable
+private fun PaneStrip(panes: List<Terminal>, address: String, onPick: (String) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().background(TabRowDefaults.primaryContainerColor).horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (t in panes) {
+            val on = t.address == address
+            // As tall as a finger, drawn as a small pill.
+            Box(
+                Modifier.heightIn(min = 48.dp).testTag("pane").semantics { selected = on }
+                    .clickable(role = Role.Tab) { onPick(t.address) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    Modifier.clip(CircleShape).background(if (on) scheme.secondaryContainer else scheme.surfaceContainerHighest)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ProgramIcon(t.program, 14.dp, scheme.onSurfaceVariant)
+                    Text(
+                        t.title ?: t.given ?: t.program.name,
+                        Modifier.widthIn(max = 160.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    t.attention?.takeIf { it != Attention.Idle }?.let { StatusMark(it, compact = true) }
+                }
+            }
+        }
+    }
+}
+
 /** Nothing to show yet: every host, each connecting on its own, and how it's going. */
 @Composable
 private fun Hosts(vm: TerminalViewModel) {
@@ -226,7 +306,15 @@ private fun Hosts(vm: TerminalViewModel) {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TabStrip(space: Space, session: Session, address: String, vm: TerminalViewModel, attach: Attach?) {
+private fun TabStrip(
+    space: Space,
+    session: Session,
+    address: String,
+    vm: TerminalViewModel,
+    attach: Attach?,
+    /** Shows the size pill here, for a screen without a bar on top. */
+    pill: TerminalHost?,
+) {
     var menu by rememberSaveable { mutableStateOf(false) }
     // The tab whose menu is open, and the one being renamed.
     var menuFor by remember { mutableStateOf<String?>(null) }
@@ -277,7 +365,8 @@ private fun TabStrip(space: Space, session: Session, address: String, vm: Termin
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            when (val a = lead?.attention) {
+                            // The whole tab's: a pane that isn't its first can need you too.
+                            when (val a = rollup(session.terminals.filter { it.address in tab.terminals }.map { it.attention })) {
                                 Attention.Working -> StatusMark(a)
                                 Attention.Blocked, Attention.Done ->
                                     Box(Modifier.size(6.dp).clip(CircleShape).background(tone(a)).semantics { contentDescription = SECTION.getValue(a) })
@@ -289,6 +378,7 @@ private fun TabStrip(space: Space, session: Session, address: String, vm: Termin
                 }
             }
             // Beside +, on the phone and the tablet alike: photos or files for the terminal's program.
+            pill?.let { SizePill(it) }
             attach?.let { AttachButton(it) }
             IconButton({ menu = true }, Modifier.size(40.dp)) { Icon(Lucide.Plus, "New tab") }
         }

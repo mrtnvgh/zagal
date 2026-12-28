@@ -53,12 +53,18 @@ fun readFile(resolver: ContentResolver, uri: Uri, now: Long = System.currentTime
     return Upload(name, bytes)
 }
 
-/** What a name can't hold to stay one file: slashes either way, NUL. */
-private val UNSAFE = Regex("[/\\\\\u0000]")
+/** What a name can't hold to stay one file: slashes either way. */
+private val UNSAFE = Regex("[/\\\\]")
+
+/** Line breaks, NULs, escapes: nothing a name needs, and a terminal it's pasted into would act on them. */
+private val CONTROL = Regex("""[\p{Cc}\u2028\u2029]""")
+
+/** A given name as one file's, on one line; null when nothing is left of it. */
+private fun clean(given: String?): String? =
+    given?.replace(CONTROL, "")?.replace(UNSAFE, "_")?.trim()?.takeIf { it.any { c -> c != '.' } }
 
 /** A file's name as given, as one file; one made up from the time when there's none. */
-internal fun fileName(given: String?, now: Long): String =
-    given?.replace(UNSAFE, "_")?.ifBlank { null } ?: "file-$now"
+internal fun fileName(given: String?, now: Long): String = clean(given) ?: "file-$now"
 
 internal fun tooBig(name: String) = "$name is over ${PUT_LIMIT shr 20} MB, the most herdr-core takes in one file"
 
@@ -76,7 +82,7 @@ private fun java.io.InputStream.readAtMost(limit: Int): ByteArray {
 
 /** `given` with `ext` as its extension; one made up from the time when there's none. */
 internal fun named(given: String?, ext: String, now: Long): String {
-    val stem = given?.substringBeforeLast('.')?.replace(UNSAFE, "_")?.ifBlank { null } ?: "image-$now"
+    val stem = clean(given?.substringBeforeLast('.')) ?: "image-$now"
     return "$stem.$ext"
 }
 

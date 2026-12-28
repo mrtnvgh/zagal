@@ -2,8 +2,11 @@
 
 package dev.herdr.mobile.session
 
+import herdr.core.AgentAlert
+import herdr.core.AgentFacts
 import herdr.core.Attention
 import herdr.core.Program
+import herdr.core.Team
 
 /** Partial: several hosts, some up and some lost. */
 enum class Connection(val label: String) {
@@ -59,6 +62,7 @@ data class Terminal(
     val name: String,
     /** What it says it is doing, when that adds something. */
     val title: String?,
+    /** An agent now: it reports, or runs one. Not a shell one left behind. */
     val agent: Boolean,
     /** How it shows, as on the desktop: name, icon and tile. */
     val program: Program,
@@ -69,6 +73,21 @@ data class Terminal(
     val tab: String?,
     /** Pinned to the top of the agent lists, on every screen. */
     val pinned: Boolean = false,
+    /** The machine as the host's core names it (null: the host itself). */
+    val on: String? = null,
+    /** The name it was given. */
+    val given: String? = null,
+    /** The terminal that started it (app-wide address). */
+    val parent: String? = null,
+    /** A layout has it. An hc-tui host has no layout: its terminals are in no space. */
+    val placed: Boolean = true,
+    /** Its machine is away: this is what we last heard. */
+    val offline: Boolean = false,
+    val cwd: String = "",
+    /** What herdr-agents says about it; null for what it doesn't run. */
+    val facts: AgentFacts? = null,
+    /** Why it needs attention itself, regardless of its helpers. */
+    val alert: AgentAlert? = null,
 )
 
 data class Session(
@@ -79,29 +98,13 @@ data class Session(
     val machines: List<Machine> = emptyList(),
     val spaces: List<Space> = emptyList(),
     val terminals: List<Terminal> = emptyList(),
+    /** Who works for whom, across hosts, by app-wide address. */
+    val team: Team = Team(emptyList(), emptyMap(), emptyMap()),
 )
 
 /** The space's most urgent agent, which is what its row speaks up about. */
 fun spaceAttention(space: Space, terminals: List<Terminal>): Attention? =
     terminals.filter { it.space == space.id }.mapNotNull { it.attention }.maxByOrNull { it.priority }
-
-/**
- * Agents by priority: most urgent first, then the most recent change. Only
- * those in a space, as the desktop's agents(): one outside the layout (its
- * pane closed, an old status left behind) has no tabs to open into.
- */
-fun byPriority(terminals: List<Terminal>): List<Terminal> =
-    terminals.filter { it.agent && it.attention != null && it.space != null }
-        .sortedWith(compareByDescending<Terminal> { it.attention!!.priority }.thenByDescending { it.since ?: 0 })
-
-/**
- * The agents to list, [byPriority]: only those of hosts that are connected.
- * A lost host's are what it last said, not what they're doing, pinned or not.
- */
-fun Session.agents(): List<Terminal> {
-    val up = machines.filter { it.name == null && it.state == MachineState.Connected }.mapTo(HashSet()) { it.host }
-    return byPriority(terminals.filter { it.host in up })
-}
 
 fun duration(ms: Long): String {
     val m = ms / 60_000

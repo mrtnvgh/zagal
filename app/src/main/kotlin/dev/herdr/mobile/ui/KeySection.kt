@@ -7,6 +7,8 @@ package dev.herdr.mobile.ui
 import android.content.ClipData
 import android.os.Build
 import android.os.PersistableBundle
+import android.view.WindowManager
+import androidx.activity.compose.LocalActivity
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
@@ -15,11 +17,13 @@ import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -29,28 +33,37 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.herdr.mobile.DialogState
 import dev.herdr.mobile.SettingsViewModel
+import dev.herdr.mobile.session.authorizedLine
 import dev.herdr.mobile.session.installCommand
+import dev.herdr.mobile.session.reason
 import dev.herdr.mobile.session.shortName
 import dev.herdr.ssh.fingerprintOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -59,7 +72,7 @@ internal fun KeySection(vm: SettingsViewModel) {
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val public by vm.publicKey.collectAsStateWithLifecycle()
-    val hosts by vm.hosts.collectAsStateWithLifecycle()
+    val unreadable by vm.keyProblem.collectAsStateWithLifecycle()
     var copied by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(copied) {
         if (copied != null) {
@@ -73,7 +86,12 @@ internal fun KeySection(vm: SettingsViewModel) {
     }
     fun copy(what: String) {
         val k = public ?: return
-        copyText(if (what == "command") installCommand(k) else k, secret = false)
+        val text = when (what) {
+            "command" -> installCommand(k)
+            "line" -> authorizedLine(k)
+            else -> k
+        }
+        copyText(text, secret = false)
         copied = what
     }
     // What's open: the private key on screen, or the new-key question.
@@ -86,7 +104,17 @@ internal fun KeySection(vm: SettingsViewModel) {
         IconButton(
             {
                 val activity = context as? FragmentActivity ?: return@IconButton
-                unlock(activity, "Show the private key", { scope.launch { shown = vm.privateKey() } }) { problem = it }
+                unlock(activity, "Show the private key", {
+                    scope.launch {
+                        try {
+                            shown = vm.privateKey()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            problem = e.reason
+                        }
+                    }
+                }) { problem = it }
             },
             Modifier.size(32.dp),
         ) { Icon(Lucide.Eye, "Show private key", Modifier.size(18.dp), tint = dim) }
@@ -94,14 +122,15 @@ internal fun KeySection(vm: SettingsViewModel) {
     }
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
-            "Run once on each host. The key can only run hc connect, but herdr acts as your user there.",
+            "Run the install command once on each host. That way the key can only connect to herdr-core, but herdr acts as your user there. " +
+                "Where a config file keeps the keys (NixOS), add the restricted line there.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedCard(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SelectionContainer {
-                    Text(public ?: "Loading the key…", style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono))
+                    Text(public ?: if (unreadable != null) "The key can't be opened." else "Loading the key…", style = MaterialTheme.typography.bodySmall.copy(fontFamily = GeistMono))
                 }
                 public?.let {
                     Text(
@@ -117,6 +146,9 @@ internal fun KeySection(vm: SettingsViewModel) {
                 Icon(Lucide.Copy, null, Modifier.size(16.dp))
                 Text(if (copied == "command") "Copied" else "Copy install command", Modifier.padding(start = 8.dp))
             }
+            FilledTonalButton({ copy("line") }, enabled = public != null) {
+                Text(if (copied == "line") "Copied" else "Restricted line")
+            }
             FilledTonalButton({ copy("key") }, enabled = public != null) {
                 Text(if (copied == "key") "Copied" else "Key only")
             }
@@ -125,6 +157,7 @@ internal fun KeySection(vm: SettingsViewModel) {
     }
 
     shown?.let { private ->
+        SecureWindow()
         AlertDialog(
             onDismissRequest = { shown = null },
             title = { Text("Private key") },
@@ -147,19 +180,69 @@ internal fun KeySection(vm: SettingsViewModel) {
                 }) { Text("Copy") }
             },
             dismissButton = { TextButton({ shown = null }) { Text("Close") } },
+            // A window of its own: it's kept out of screenshots and recordings itself.
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         )
     }
 
-    if (renewing) {
-        // Every host added here trusts the current key; none will take the new one until it's added there.
-        val names = hosts.map(::shortName).distinct()
-        val detail = if (names.isEmpty()) "The current key is replaced for good."
-        else "${names.joinToString(", ")} ${if (names.size == 1) "trusts" else "trust"} the current key. " +
-            "After this, you'll have to add the new public key on ${if (names.size == 1) "it" else "each of them"} again."
-        AppDialog(DialogState("Make a new key?", detail, "Replace key", destructive = true) {
-            renewing = false
-            scope.launch { runCatching { vm.regenerateKey() }.onFailure { problem = it.message } }
-        }) { renewing = false }
+    if (renewing) RenewKey(vm, { renewing = false }) { problem = it }
+}
+
+/**
+ * Asks before the phone's key is replaced, naming what it costs, then does it.
+ * [failed]: what went wrong.
+ */
+@Composable
+private fun RenewKey(vm: SettingsViewModel, onClose: () -> Unit, failed: (String) -> Unit) {
+    val hosts by vm.hosts.collectAsStateWithLifecycle()
+    // Every host added here trusts the current key; none will take the new one until it's added there.
+    val names = hosts.map(::shortName).distinct()
+    val detail = if (names.isEmpty()) "The current key is replaced for good."
+    else "${names.joinToString(", ")} ${if (names.size == 1) "trusts" else "trust"} the current key. " +
+        "After this, you'll have to add the new public key on ${if (names.size == 1) "it" else "each of them"} again."
+    AppDialog(DialogState("Make a new key?", detail, "Replace key", destructive = true) {
+        onClose()
+        vm.regenerateKey(failed)
+    }, onClose)
+}
+
+/**
+ * The phone's key is saved but Android won't open it: no host can be reached.
+ * It may only be for now, so it's tried again when you say so, and replaced
+ * only once you confirm.
+ */
+@Composable
+internal fun KeyUnreadableBanner(vm: SettingsViewModel) {
+    val unreadable by vm.keyProblem.collectAsStateWithLifecycle()
+    val why = unreadable ?: return
+    var renewing by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    Surface(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp).testTag("key-unreadable"),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp)) {
+            Text("No host can be reached", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
+            Text(why.reason, Modifier.padding(top = 4.dp, end = 8.dp), style = MaterialTheme.typography.bodyMedium)
+            problem?.let { Text(it, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            Row(Modifier.align(Alignment.End)) {
+                TextButton({ renewing = true }) { Text("Make a new key", color = MaterialTheme.colorScheme.error) }
+                TextButton(vm::retryKey) { Text("Try again") }
+            }
+        }
+    }
+    if (renewing) RenewKey(vm, { renewing = false }) { problem = it }
+}
+
+/** Keeps the app's window out of screenshots, recordings and the recent apps while it's on screen. */
+@Composable
+private fun SecureWindow() {
+    val window = LocalActivity.current?.window ?: return
+    DisposableEffect(window) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
     }
 }
 

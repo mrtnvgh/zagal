@@ -15,6 +15,8 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.herdr.mobile.notify.Notifier
 import dev.herdr.mobile.session.Actions
+import dev.herdr.mobile.session.BY_PRIORITY
+import dev.herdr.mobile.session.BY_SPACE
 import dev.herdr.mobile.session.Host
 import dev.herdr.mobile.session.HostState
 import dev.herdr.mobile.session.Live
@@ -25,10 +27,12 @@ import dev.herdr.mobile.session.Session
 import dev.herdr.mobile.session.Space
 import dev.herdr.mobile.session.SpaceGit
 import dev.herdr.mobile.session.Store
+import dev.herdr.mobile.session.foldsWith
 import dev.herdr.mobile.session.hostOf
 import dev.herdr.mobile.session.localOf
 import dev.herdr.mobile.session.parseTarget
 import dev.herdr.mobile.session.reason
+import dev.herdr.ssh.KeyUnreadableException
 import dev.herdr.ssh.PhoneKey
 import dev.herdr.ssh.Seen
 import herdr.core.Checkout
@@ -37,10 +41,15 @@ import herdr.core.Client
 import herdr.core.PlaceGit
 import herdr.core.Repo
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
@@ -55,8 +64,24 @@ data class DialogState(
     val onConfirm: () -> Unit = {},
 )
 
-class AgentsViewModel(live: Live, actions: Actions, store: Store, selection: Selection) :
+class AgentsViewModel(live: Live, actions: Actions, private val store: Store, selection: Selection) :
     LayoutViewModel(live, actions, store, selection) {
+    val prefs: StateFlow<Prefs> = store.prefs
+
+    /** By what needs you, or by space. */
+    fun toggleSort() = save { it.copy(agentSort = if (it.agentSort == BY_SPACE) BY_PRIORITY else BY_SPACE) }
+
+    /** Folds an agent's helpers away, or shows them. */
+    fun foldHelpers(terminal: String, folded: Boolean) =
+        save { it.copy(helperFolds = session.value.foldsWith(it.helperFolds, terminal, folded)) }
+
+    fun foldSection(id: String, folded: Boolean) =
+        save { it.copy(sectionFolds = if (folded) it.sectionFolds + (id to true) else it.sectionFolds - id) }
+
+    private fun save(patch: (Prefs) -> Prefs) {
+        viewModelScope.launch { store.setPrefs(patch) }
+    }
+
     /** To the top of the agent lists, on every screen; or back. */
     fun pin(terminal: String, pinned: Boolean) = attempt(if (pinned) "Could not pin it" else "Could not unpin it") {
         actions.pin(terminal, pinned)
@@ -167,8 +192,8 @@ abstract class LayoutViewModel(
     suspend fun removeRisk(space: Space, repo: Repo) = actions.removeRisk(space.host, space.machine, repo)
 
     /**
-     * Here, not in the dialog: closing the space first takes its row, the
-     * dialog and their scope with it, before git would remove the checkout.
+     * Here, not in the dialog: closing the space takes its row, the dialog
+     * and their scope with it, maybe before git is done.
      */
     fun removeWorktree(space: Space, repo: Repo, force: Boolean) = attempt("Could not remove the worktree") {
         actions.removeWorktree(space.machine, space.id, repo, force)
@@ -211,17 +236,30 @@ class SettingsViewModel(
     /** The phone's public key, null until it's loaded (or made). */
     val publicKey: StateFlow<String?> = key.public
 
-    init {
-        viewModelScope.launch { runCatching { key.publicKey() } }
-    }
+    /** The key is there but can't be opened: no host connects until it can, or you replace it. */
+    val keyProblem: StateFlow<KeyUnreadableException?> = live.keyProblem
+
+    /** One more try at opening it. */
+    fun retryKey() = live.retryKey()
 
     /** The private key, to show: the screen asks for the device's lock first. */
     suspend fun privateKey(): String = key.privateKey()
 
-    /** A new key in place of this one: then every host logs in with it. */
-    suspend fun regenerateKey() {
-        key.regenerate()
-        live.reconnectAll()
+    /**
+     * A new key in place of this one, once you agreed: then every host logs in
+     * with it. Not the dialog's to wait for, which is gone by then.
+     */
+    fun regenerateKey(failed: (String) -> Unit) {
+        viewModelScope.launch {
+            try {
+                key.regenerate()
+                live.keyChanged()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed(e.reason)
+            }
+        }
     }
 
     /** Adds `user@host[:port]` (it connects once added); false when it isn't one. */
@@ -283,6 +321,13 @@ class MainViewModel(
     fun sizeOf(address: String): Pair<Int, Int>? =
         live.core(hostOf(address))?.snapshot?.value?.terminals?.find { it.address == localOf(address) }?.record
             ?.takeIf { it.cols > 0 && it.rows > 0 }?.let { it.cols to it.rows }
+
+    /** The same as it changes: another screen fits the terminal to itself. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun sizes(address: String): Flow<Pair<Int, Int>?> = live.client(hostOf(address))
+        .flatMapLatest { live.core(hostOf(address))?.snapshot ?: emptyFlow() }
+        .map { sizeOf(address) }
+        .distinctUntilChanged()
 
     fun reconnect(id: String) = live.reconnect(id)
 

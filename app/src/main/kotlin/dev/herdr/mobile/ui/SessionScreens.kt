@@ -6,9 +6,6 @@ package dev.herdr.mobile.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,15 +65,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.herdr.mobile.AgentsViewModel
 import dev.herdr.mobile.LayoutViewModel
 import dev.herdr.mobile.SpacesViewModel
+import dev.herdr.mobile.session.BY_SPACE
 import dev.herdr.mobile.session.Connection
 import dev.herdr.mobile.session.Machine
 import dev.herdr.mobile.session.MachineState
 import dev.herdr.mobile.session.Session
 import dev.herdr.mobile.session.Space
 import dev.herdr.mobile.session.Terminal
-import dev.herdr.mobile.session.agents
-import dev.herdr.mobile.session.duration
 import dev.herdr.mobile.session.hostOf
+import dev.herdr.mobile.session.leads
 import dev.herdr.mobile.session.localOf
 import dev.herdr.mobile.session.ref
 import dev.herdr.mobile.session.spaceAttention
@@ -93,12 +90,21 @@ import kotlin.math.roundToInt
 /** A tab's screen: its top bar (the tab bar's icon and title, and where the phone is connected) over its content. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TabScreen(title: String, icon: Painter, session: Session, content: @Composable () -> Unit) {
+fun TabScreen(
+    title: String,
+    icon: Painter,
+    session: Session,
+    actions: @Composable RowScope.() -> Unit = {},
+    content: @Composable () -> Unit,
+) {
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = { Text(title, fontWeight = FontWeight.SemiBold) },
             navigationIcon = { Icon(icon, null, Modifier.padding(start = 16.dp, end = 4.dp).size(22.dp)) },
-            actions = { ConnectionBadge(session.host, session.connection) },
+            actions = {
+                actions()
+                ConnectionBadge(session.host, session.connection)
+            },
         )
         content()
     }
@@ -114,19 +120,44 @@ private fun selected(on: Boolean) =
 @Composable
 fun AgentsScreen(vm: AgentsViewModel, onOpen: (String) -> Unit, onAddHost: () -> Unit) {
     val session by vm.session.collectAsStateWithLifecycle()
-    TabScreen("Agents", Lucide.Bot, session) { AgentsList(vm, onOpen, onAddHost) }
+    TabScreen("Agents", Lucide.Bot, session, actions = { SortButton(vm) }) { AgentsList(vm, onOpen, onAddHost) }
+}
+
+/** By what needs you (a clock), or by space (layers): a tap switches. */
+@Composable
+fun SortButton(vm: AgentsViewModel, modifier: Modifier = Modifier) {
+    val prefs by vm.prefs.collectAsStateWithLifecycle()
+    val grouped = prefs.agentSort == BY_SPACE
+    IconButton(vm::toggleSort, modifier.testTag("agent-sort")) {
+        Icon(
+            if (grouped) Lucide.Layers else Lucide.Clock,
+            if (grouped) "Sorted by space. Sort by priority" else "Sorted by priority. Sort by space",
+            Modifier.size(18.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 /**
- * The agents by what needs you most: the Agents tab, or the sidebar's lower
- * half, `dense` (one line a row, as the desktop's sidebar), or its `rail`
- * (folded: each agent's tool and status, nothing else).
+ * The agents with their teams ([TeamTree]): the Agents tab, or the sidebar's
+ * lower half, `dense`, or its `rail` (folded: each lead's tool and mark,
+ * nothing else). `onAsk`: what an agent's question opens; its terminal, where
+ * it's asked, unless there's something better.
  */
 @Composable
-fun AgentsList(vm: AgentsViewModel, onOpen: (String) -> Unit, onAddHost: () -> Unit, dense: Boolean = false, rail: Boolean = false) {
+fun AgentsList(
+    vm: AgentsViewModel,
+    onOpen: (String) -> Unit,
+    onAddHost: () -> Unit,
+    dense: Boolean = false,
+    rail: Boolean = false,
+    onAsk: (Terminal) -> Unit = { onOpen(it.address) },
+) {
     val session by vm.session.collectAsStateWithLifecycle()
     val current by vm.current.collectAsStateWithLifecycle()
-    val now = rememberNow()
+    val prefs by vm.prefs.collectAsStateWithLifecycle()
+    val dialog by vm.dialog.collectAsStateWithLifecycle()
+    AppDialog(dialog, vm::dismiss)
     Column {
         if (session.connection == Connection.Idle) {
             if (rail) {
@@ -144,8 +175,7 @@ fun AgentsList(vm: AgentsViewModel, onOpen: (String) -> Unit, onAddHost: () -> U
             }
             return
         }
-        val agents = session.agents()
-        if (agents.isEmpty()) {
+        if (remember(session) { session.leads().isEmpty() }) {
             if (rail) return
             Text(
                 when (session.connection) {
@@ -159,32 +189,27 @@ fun AgentsList(vm: AgentsViewModel, onOpen: (String) -> Unit, onAddHost: () -> U
             )
             return
         }
-        LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
-            // Pinned ones first, as the desktop's agents list (agents/main.js), then by what they need.
-            val pinned = agents.filter { it.pinned }
-            if (pinned.isNotEmpty()) {
-                if (!rail) item(key = "pinned") { GroupTitle("Pinned", pinned.size, MaterialTheme.colorScheme.onSurfaceVariant, dense) }
-                items(pinned, key = { it.address }) { t -> AgentRow(t, t.address == current, now, onOpen, vm, dense, rail) }
-            }
-            for (a in Attention.entries) {
-                val members = agents.filter { it.attention == a && !it.pinned }
-                if (members.isEmpty()) continue
-                if (!rail) item(key = a.name) { GroupTitle(SECTION.getValue(a), members.size, tone(a), dense) }
-                items(members, key = { it.address }) { t -> AgentRow(t, t.address == current, now, onOpen, vm, dense, rail) }
-            }
+        val pin = { t: Terminal -> vm.pin(t.address, !t.pinned) }
+        TeamTree(
+            session,
+            prefs,
+            current,
+            TeamActions(
+                onOpen = { onOpen(it.address) },
+                onAsk = onAsk,
+                onPin = pin,
+                onFold = { t, folded -> vm.foldHelpers(t.address, folded) },
+                onFoldSection = vm::foldSection,
+            ),
+            dense,
+            rail,
+        ) { t, open, dismiss ->
+            RowMenu(
+                open,
+                dismiss,
+                listOf(MenuItem(if (t.pinned) "Unpin" else "Pin to the top", { if (t.pinned) Lucide.PinOff else Lucide.Pin }) { pin(t) }),
+            )
         }
-    }
-}
-
-@Composable
-private fun GroupTitle(title: String, count: Int, color: Color, dense: Boolean = false) {
-    val style = if (dense) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge
-    Row(
-        Modifier.padding(start = 16.dp, top = if (dense) 8.dp else 12.dp, bottom = if (dense) 2.dp else 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(title, style = style, color = color)
-        Text("$count", style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -218,81 +243,11 @@ private fun SlimRow(on: Boolean, click: Modifier, height: Dp = 36.dp, content: @
  * icons line up in one column whether a row has a mark or not.
  */
 @Composable
-private fun RailRow(on: Boolean, click: Modifier, height: Dp = 36.dp, mark: @Composable () -> Unit = {}, icon: @Composable () -> Unit) =
+internal fun RailRow(on: Boolean, click: Modifier, height: Dp = 36.dp, mark: @Composable () -> Unit = {}, icon: @Composable () -> Unit) =
     SidebarRow(on, click, height, Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally), inset = 0.dp) {
         Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { icon() }
         Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) { mark() }
     }
-
-@Composable
-private fun AgentRow(
-    t: Terminal,
-    on: Boolean,
-    now: Long,
-    onOpen: (String) -> Unit,
-    vm: AgentsViewModel,
-    dense: Boolean = false,
-    rail: Boolean = false,
-) {
-    var menu by remember { mutableStateOf(false) }
-    val pin = { vm.pin(t.address, !t.pinned) }
-    // A mouse over the row shows the desktop's pin button (agents/main.js).
-    val hover = remember { MutableInteractionSource() }
-    val hovered by hover.collectIsHoveredAsState()
-    val click = Modifier.hoverable(hover)
-        .combinedClickable(onClickLabel = "Open terminal") { onOpen(t.address) }
-        .rowMenu("Agent menu", onMenu = { menu = true })
-    val agentMenu = @Composable {
-        RowMenu(
-            menu,
-            { menu = false },
-            listOf(MenuItem(if (t.pinned) "Unpin" else "Pin to the top", { if (t.pinned) Lucide.PinOff else Lucide.Pin }, onClick = pin)),
-        )
-    }
-    if (rail) {
-        Box {
-            RailRow(on, click, mark = { StatusMark(t.attention, compact = true) }) { ProgramIcon(t.program, 16.dp) }
-            agentMenu()
-        }
-        return
-    }
-    if (dense) {
-        // One line: the tool's icon, the session's title, where and how long.
-        val dim = MaterialTheme.colorScheme.onSurfaceVariant
-        Box {
-            SlimRow(on, click) {
-                ProgramIcon(t.program, 16.dp)
-                Text(t.title ?: t.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (hovered) HeadAction(if (t.pinned) Lucide.PinOff else Lucide.Pin, if (t.pinned) "Unpin" else "Pin to the top", pin)
-                t.machine?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = dim, maxLines = 1) }
-                t.since?.let { Text(duration(now - it), style = MaterialTheme.typography.labelSmall.merge(tabular), color = dim) }
-                StatusMark(t.attention, compact = true)
-            }
-            agentMenu()
-        }
-        return
-    }
-    // The session's title on top, the tool (claude-code, opencode, …) under it.
-    Box {
-        ListItem(
-            headlineContent = { Text(t.title ?: t.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            supportingContent = t.title?.let { { Text(t.name, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
-            leadingContent = { ProgramIcon(t.program, 20.dp) },
-            trailingContent = {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(horizontalAlignment = Alignment.End) {
-                        t.since?.let { Text(duration(now - it), style = tabular) }
-                        t.machine?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
-                    }
-                    StatusMark(t.attention, compact = true)
-                }
-            },
-            colors = selected(on),
-            modifier = click,
-        )
-        agentMenu()
-    }
-}
 
 @Composable
 fun SpacesScreen(vm: SpacesViewModel, onOpen: (String) -> Unit) {
@@ -423,7 +378,7 @@ private fun MachineHead(
 }
 
 @Composable
-private fun HeadAction(icon: Painter, label: String, onClick: () -> Unit) {
+internal fun HeadAction(icon: Painter, label: String, onClick: () -> Unit) {
     Icon(
         icon,
         label,

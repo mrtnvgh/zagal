@@ -82,6 +82,7 @@ import dev.herdr.mobile.session.LocalNetworkBlocked
 import dev.herdr.mobile.session.Probe
 import dev.herdr.mobile.session.parseTarget
 import dev.herdr.mobile.session.reason
+import dev.herdr.ssh.KeyUnreadableException
 import dev.herdr.ssh.Refused
 import dev.herdr.ssh.Seen
 import herdr.core.Connection
@@ -98,6 +99,7 @@ fun SettingsScreen(vm: SettingsViewModel) {
     TabScreen("Settings", Lucide.Settings, session) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             val localNetwork by vm.localNetworkAllowed.collectAsStateWithLifecycle()
+            KeyUnreadableBanner(vm)
             if (!localNetwork) LocalNetworkBanner()
             HostsSection(vm)
             KeySection(vm)
@@ -261,7 +263,8 @@ private fun HostsSection(vm: SettingsViewModel) {
         )
         when {
             h.off -> {}
-            error is LocalNetworkBlocked -> {}
+            // Their banners say what to do.
+            error is LocalNetworkBlocked || error is KeyUnreadableException -> {}
             h.hostKey == null -> NewHost(vm, h.id, st?.probe)
             error == null -> {}
             error is Refused.Key -> InstallKey(vm, h.id, st.password)

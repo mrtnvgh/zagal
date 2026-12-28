@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import dev.herdr.ssh.Ssh
 import herdr.core.PRESET_NAMES
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.SharingStarted
@@ -63,8 +64,18 @@ data class Prefs(
     val keyBar: Boolean = true,
     /** The key bar only while the keyboard is up; otherwise it's always there. */
     val keyBarTyping: Boolean = false,
-    /** Programs may copy to the phone's clipboard (OSC 52), as on the desktop. */
-    val clipboardWrite: Boolean = true,
+    /** Programs may copy to the phone's clipboard (OSC 52). Opt in: whatever a terminal prints could. */
+    val clipboardWrite: Boolean = false,
+    /** What an agent shows, in its alert on the lock screen too. Opt in: it can hold anything. */
+    val alertPreviewOnLockScreen: Boolean = false,
+    /** The agents list: [BY_PRIORITY] or [BY_SPACE]. */
+    val agentSort: String = BY_PRIORITY,
+    /** Agents (app-wide address) whose helpers are folded away. */
+    val helperFolds: Map<String, Boolean> = emptyMap(),
+    /** The agents list's sections that are folded, by id. */
+    val sectionFolds: Map<String, Boolean> = emptyMap(),
+    /** The usage limits, folded to one line. */
+    val limitsCollapsed: Boolean = false,
 )
 
 data class FontChoice(val family: String?, val label: String, val ligatures: Boolean)
@@ -92,14 +103,19 @@ val FONT_SIZES = 9..22
 
 /**
  * The line for the host's ~/.ssh/authorized_keys. `restrict` + a forced
- * command: over SSH this key only runs `hc connect` (no PTY, no forwarding).
+ * command: over SSH this key only connects to herdr-core (no PTY, no
+ * forwarding), found as [Ssh.CONNECT] does, on the PATH or not. sshd takes the
+ * command in double quotes, with those inside it as `\"`.
  * herdr itself can run terminals and commands, so it still acts as the user.
  */
-fun authorizedLine(publicKey: String) = """restrict,command="hc connect" $publicKey"""
+fun authorizedLine(publicKey: String) =
+    "restrict,command=\"${Ssh.CONNECT.replace("\"", "\\\"")}\" $publicKey"
 
-/** What to paste into a terminal on the host, once. */
+/** What to paste into a terminal on the host, once. `printf`: some shells' `echo` reads backslashes. */
 fun installCommand(publicKey: String) =
-    "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '${authorizedLine(publicKey)}' >> ~/.ssh/authorized_keys"
+    "mkdir -p ~/.ssh && chmod 700 ~/.ssh && printf '%s\\n' ${shellQuoted(authorizedLine(publicKey))} >> ~/.ssh/authorized_keys"
+
+private fun shellQuoted(s: String) = "'" + s.replace("'", "'\\''") + "'"
 
 private val json = Json { ignoreUnknownKeys = true }
 
@@ -119,6 +135,7 @@ private fun Preferences.prefs(): Prefs {
         font = if (FONTS.any { it.family == p.font }) p.font else default.font,
         theme = if (p.theme == "system" || p.theme == "material" || p.theme in PRESET_NAMES) p.theme else default.theme,
         fontSize = p.fontSize.coerceIn(FONT_SIZES),
+        agentSort = if (p.agentSort == BY_SPACE) BY_SPACE else BY_PRIORITY,
     )
 }
 

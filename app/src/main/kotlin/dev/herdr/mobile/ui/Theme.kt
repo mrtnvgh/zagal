@@ -57,6 +57,7 @@ class HerdrColors(val name: String) {
     val border = color("border")
     val foreground = color("foreground")
     val muted = color("muted")
+    val dim = color("dim")
     val accent = color("accent")
     val accentForeground = color("accent_foreground")
     val solid = color("solid")

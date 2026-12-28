@@ -32,6 +32,18 @@ class UploadsTest {
         assertEquals("file-7", fileName(" ", 7))
     }
 
+    // A pasted line break runs the line before it.
+    @Test
+    fun aNameHasNoControlCharacters() {
+        assertEquals("arm -rf ~.txt", fileName("a\r\nrm -rf ~\u0000.txt", 0))
+        assertEquals("a[31mb.png", named("a\u001b[31mb\u007f\u0085\u2028.png", "png", 0))
+        assertEquals("file-7", fileName("\n\u0000", 7))
+        assertEquals("file-7", fileName("..", 7))
+        assertEquals("image-7.png", named("\r\n.png", "png", 7))
+        // Everything else is the person's own.
+        assertEquals("día 🧑‍💻.md", fileName("día 🧑‍💻.md", 0))
+    }
+
     @Test
     fun tooBigSaysWhatTakesIt() {
         assertEquals("dump.sql is over 8 MB, the most herdr-core takes in one file", tooBig("dump.sql"))

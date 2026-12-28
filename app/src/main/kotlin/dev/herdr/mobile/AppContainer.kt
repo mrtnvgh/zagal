@@ -10,6 +10,7 @@ import dev.herdr.mobile.notify.Notifier
 import dev.herdr.mobile.session.Actions
 import dev.herdr.mobile.session.Live
 import dev.herdr.mobile.session.LocalNetwork
+import dev.herdr.mobile.session.Networks
 import dev.herdr.mobile.session.SpaceGit
 import dev.herdr.mobile.session.Store
 import dev.herdr.ssh.PhoneKey
@@ -51,7 +52,7 @@ class AppContainer(context: Context) {
     // The SSH key lives in :ssh; the app only ever gets its public half.
     val key = PhoneKey(context, comment = "zagal@" + (Build.MODEL ?: "phone").replace(Regex("""\s+"""), "-"))
     val localNetwork = LocalNetwork(context)
-    val live = Live(store, key, localNetwork, scope)
+    val live = Live(store, key, localNetwork, Networks(context), scope)
     val actions = Actions(live)
     val selection = Selection(store, scope)
     val git = SpaceGit(live, scope)

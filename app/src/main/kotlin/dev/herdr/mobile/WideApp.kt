@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
@@ -56,12 +57,13 @@ import dev.herdr.mobile.ui.AgentsList
 import dev.herdr.mobile.ui.ConnectionBadge
 import dev.herdr.mobile.ui.Lucide
 import dev.herdr.mobile.ui.SettingsScreen
+import dev.herdr.mobile.ui.SortButton
 import dev.herdr.mobile.ui.SpacesList
 import dev.herdr.mobile.ui.TerminalHost
 import dev.herdr.mobile.ui.TerminalScreen
 
-/** The desktop sidebar's width (layout `main`), and its rail's, sized for a finger. */
-private val SIDEBAR = 268.dp
+/** The sidebar's width: the desktop's 268 and what bigger touch targets add. And its rail's. */
+private val SIDEBAR = 300.dp
 private val RAIL = 64.dp
 
 @Composable
@@ -115,8 +117,9 @@ fun WideApp(main: MainViewModel, host: TerminalHost, prefs: Prefs) {
             }
             Section("Spaces", rail, Modifier.weight(1f)) { SpacesList(appViewModel(), open, dense = true, rail = rail) }
             HorizontalDivider()
-            Section("Agents", rail, Modifier.weight(1f)) {
-                AgentsList(appViewModel(), open, onAddHost = { settings = true }, dense = true, rail = rail)
+            val agents: AgentsViewModel = appViewModel()
+            Section("Agents", rail, Modifier.weight(1f), actions = { SortButton(agents, Modifier.size(32.dp)) }) {
+                AgentsList(agents, open, onAddHost = { settings = true }, dense = true, rail = rail)
             }
             HorizontalDivider()
             val footer = Modifier.selectable(settings, role = Role.Tab) { settings = !settings }
@@ -153,18 +156,27 @@ fun WideApp(main: MainViewModel, host: TerminalHost, prefs: Prefs) {
     }
 }
 
-/** A titled half of the sidebar (untitled on the rail); its list scrolls on its own. */
+/** A titled half of the sidebar (untitled on the rail), its `actions` by the title; its list scrolls on its own. */
 @Composable
-private fun Section(title: String, rail: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+private fun Section(
+    title: String,
+    rail: Boolean,
+    modifier: Modifier = Modifier,
+    actions: @Composable () -> Unit = {},
+    content: @Composable () -> Unit,
+) {
     Column(modifier) {
         if (rail) Spacer(Modifier.height(8.dp))
-        else Text(
-            title,
-            Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
+        else Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(start = 16.dp, top = 4.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title,
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+            actions()
+        }
         Box(Modifier.weight(1f)) { content() }
     }
 }

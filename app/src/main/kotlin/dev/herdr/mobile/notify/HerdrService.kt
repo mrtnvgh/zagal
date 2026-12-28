@@ -6,6 +6,7 @@
 
 package dev.herdr.mobile.notify
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -15,6 +16,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.Process
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import dev.herdr.mobile.R
@@ -32,10 +34,22 @@ class HerdrService : Service() {
     // Exit was tapped: the process ends once Android has the service stopped.
     private var exiting = false
 
+    // Android refused it (restarted while the app is out of sight): not to be started again by itself.
+    private var refused = false
+
     override fun onCreate() {
         super.onCreate()
         // Android wants the notification at once; the flows refine it.
-        ServiceCompat.startForeground(this, ID, notification(emptyList(), container.live.session.value), type)
+        try {
+            ServiceCompat.startForeground(this, ID, notification(emptyList(), container.live.session.value), type)
+        } catch (e: IllegalStateException) {
+            if (!notAllowed(e)) throw e
+            // Opening the app starts it again.
+            Log.w("Zagal", "can't stay connected out of sight", e)
+            refused = true
+            stopSelf()
+            return
+        }
         scope.launch {
             combine(container.notifier.working, container.live.session) { w, s -> w to s }
                 .distinctUntilChanged { a, b -> a.first == b.first && a.second.host == b.second.host && a.second.connection == b.second.connection }
@@ -56,7 +70,7 @@ class HerdrService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        return START_STICKY
+        return if (refused) START_NOT_STICKY else START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -106,8 +120,17 @@ class HerdrService : Service() {
         private const val EXIT = "dev.herdr.mobile.EXIT"
         private val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
 
+        private fun notAllowed(e: IllegalStateException) =
+            Build.VERSION.SDK_INT >= 31 && e is ForegroundServiceStartNotAllowedException
+
         fun start(context: Context) {
-            context.startForegroundService(Intent(context, HerdrService::class.java))
+            try {
+                context.startForegroundService(Intent(context, HerdrService::class.java))
+            } catch (e: IllegalStateException) {
+                // The app just left the screen: next time it's opened.
+                if (!notAllowed(e)) throw e
+                Log.w("Zagal", "can't start the service now", e)
+            }
         }
     }
 }

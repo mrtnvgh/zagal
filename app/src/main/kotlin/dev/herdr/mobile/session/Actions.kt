@@ -134,9 +134,25 @@ class Actions(private val live: Live) {
     suspend fun removeRisk(host: String, machine: String?, repo: Repo): RemoveRisk =
         herdr.core.removeRisk(client(host), machine, repo)
 
-    /** Closes the space first (a shell in the folder keeps it busy), then removes its checkout. */
-    suspend fun removeWorktree(machine: String?, space: String, repo: Repo, force: Boolean) {
-        closeSpace(machine, space)
-        herdr.core.removeWorktree(client(hostOf(space)), machine, repo, force)
-    }
+    /** Removes a space's checkout and closes the space; when git won't, both stay as they are. */
+    suspend fun removeWorktree(machine: String?, space: String, repo: Repo, force: Boolean) =
+        removeWorktree(client(hostOf(space)), machine, repo, force) { closeSpace(machine, space) }
+}
+
+/** Git's paths on Windows: `C:/Users/…`. */
+private val WINDOWS = Regex("^[A-Za-z]:")
+
+/**
+ * Git first, then [close]: a checkout git won't remove (changes since you were
+ * asked, a lock) mustn't cost its terminals. Windows can't delete a folder a
+ * shell is in, so there the space closes first, once git's own check passed.
+ */
+internal suspend fun removeWorktree(client: Client, machine: String?, repo: Repo, force: Boolean, close: suspend () -> Unit) {
+    // Throws when git can't answer there.
+    val risk = herdr.core.removeRisk(client, machine, repo)
+    if (risk.force && !force) error("It changed since you were asked: removing it would lose work. Nothing was closed.")
+    val busy = WINDOWS.containsMatchIn(repo.top)
+    if (busy) close()
+    herdr.core.removeWorktree(client, machine, repo, force)
+    if (!busy) close()
 }

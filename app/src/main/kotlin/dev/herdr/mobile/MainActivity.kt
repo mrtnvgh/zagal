@@ -62,7 +62,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navDeepLink
 import androidx.navigation.toRoute
-import dev.herdr.mobile.session.agents
+import dev.herdr.mobile.session.needYou
 import dev.herdr.mobile.ui.AgentsScreen
 import dev.herdr.mobile.ui.HerdrTheme
 import dev.herdr.mobile.ui.LoadingScreen
@@ -72,7 +72,6 @@ import dev.herdr.mobile.ui.SpacesScreen
 import dev.herdr.mobile.ui.TerminalHost
 import dev.herdr.mobile.ui.TerminalScreen
 import dev.herdr.mobile.ui.herdr
-import herdr.core.Attention
 import kotlinx.serialization.Serializable
 import android.graphics.Color as AndroidColor
 
@@ -149,14 +148,17 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        // Back in front: a dropped connection tries again at once.
-        container.live.foreground()
+        // Back in front: a dropped connection tries again at once, and what's on screen is seen again.
+        container.live.onAppForeground()
         container.notifier.foreground.value = true
     }
 
     override fun onStop() {
         super.onStop()
         container.notifier.foreground.value = false
+        // In a pocket: nothing here is being looked at, and no terminal is held at this phone's size.
+        container.live.onAppBackground()
+        terminals?.observeAll()
     }
 }
 
@@ -213,7 +215,7 @@ private fun App(main: MainViewModel) {
     // The live terminal belongs to the activity, not the screen: leaving the
     // Terminal tab keeps its grid and its stream.
     val scope = rememberCoroutineScope()
-    val host = remember { TerminalHost(context, scope, main::client, main::sizeOf) }
+    val host = remember { TerminalHost(context, scope, main::client, main::sizes) }
     DisposableEffect(host) {
         val activity = context as? MainActivity
         activity?.terminals = host
@@ -235,7 +237,7 @@ private fun App(main: MainViewModel) {
     Scaffold(
         bottomBar = {
             if (!WindowInsets.isImeVisible) {
-                val needs = session.agents().count { it.attention == Attention.Blocked }
+                val needs = session.needYou()
                 NavigationBar {
                     for (d in TABS) {
                         val on = entry?.destination?.hierarchy?.any { it.hasRoute(d.route::class) } == true

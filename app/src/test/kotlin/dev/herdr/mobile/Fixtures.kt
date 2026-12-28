@@ -2,12 +2,15 @@
 
 package dev.herdr.mobile
 
+import herdr.core.AgentFacts
 import herdr.core.AgentState
 import herdr.core.Connection
 import herdr.core.CoreInfo
 import herdr.core.Machine
+import herdr.core.ModelInfo
 import herdr.core.Reach
 import herdr.core.SessionSnapshot
+import herdr.core.Space
 import herdr.core.Terminal
 import herdr.core.TerminalRecord
 import herdr.core.attentionOf
@@ -22,6 +25,7 @@ fun agent(
     parent: String? = null,
     seen: Boolean = false,
     machine: String? = null,
+    facts: AgentFacts? = null,
 ) = Terminal(
     address = address,
     machine = machine,
@@ -41,6 +45,15 @@ fun agent(
     parent = parent,
     pinned = false,
     record = TerminalRecord(JsonObject(emptyMap())),
+    placed = space != null,
+    facts = facts,
+)
+
+/** What herdr-agents says about one it runs: its conversation, and its lead's for a helper. */
+fun facts(session: String, lead: String? = null, question: String? = null, cwd: String? = null) = AgentFacts(
+    harness = "claude", role = lead?.let { "scout" }, session = session, lead = lead, pid = "1", startedMs = null, turn = 0,
+    model = ModelInfo("opus", "high"), context = null, cost = null, task = null, cwd = cwd, harnesses = emptyList(),
+    move = null, arriving = false, stopped = false, parked = false, question = question,
 )
 
 fun snapshot(
@@ -48,10 +61,14 @@ fun snapshot(
     connection: Connection = Connection.Connected,
     core: String = "alpha",
     machines: List<Machine> = listOf(Machine(core, local = true, state = Reach.Connected)),
+    /** Its core's id: what other cores know it by, whatever they call it. */
+    id: String = core,
+    spaces: List<Space> = emptyList(),
 ) = SessionSnapshot(
     connection = connection,
-    core = CoreInfo(core, core, "0.1.15"),
+    core = CoreInfo(id, core, "0.1.15"),
     machines = machines,
+    spaces = spaces,
     terminals = terminals.toList(),
 )
 

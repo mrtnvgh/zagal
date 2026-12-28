@@ -5,6 +5,11 @@
 // The core's attach stream feeds each; bytes are credited back only once
 // drawn, so a flood can't swamp the phone; a dropped connection reattaches
 // (`resumed`) as soon as the client is back.
+//
+// A terminal is watched (`observe`) until you take it over: it keeps the size
+// its own screen gave it, here drawn as small as that needs, and the core
+// takes nothing typed here. Taken over (Fit), it's this screen's size and
+// this keyboard's, until you leave it.
 
 package dev.herdr.mobile.ui
 
@@ -44,6 +49,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -88,7 +94,41 @@ private const val PARSE_BUDGET_MS = 8L
 private class Live(val view: TerminalView, val state: MutableStateFlow<PaneState>) {
     var job: Job? = null
     var stream: Attached? = null
+
+    /** Watched, at its own size and without input; else it's this screen's. */
+    val observing = MutableStateFlow(true)
+
+    /** The program's size, as its core has it. */
+    var own: Pair<Int, Int>? = null
+
+    /** The font size set here, and the grid that made; null until it's laid out. */
+    var font = 0f
+    val grid = MutableStateFlow<Pair<Int, Int>?>(null)
+
+    /** Output is being parsed: what the view sends now is its answer to the program, not you. */
+    var parsing = false
 }
+
+/** What a terminal is attached with: anything else here is a new attach. */
+private data class Want(val client: Client?, val observe: Boolean, val grid: Pair<Int, Int>?)
+
+/** The smallest font a watched terminal is drawn in to show all of it (dp; the view's own least). */
+internal const val LEAST_FONT = 4f
+
+/**
+ * The font size at which a grid that's `grid` cells at `font` holds `own`:
+ * no bigger than `most`, your own size, and no smaller than [LEAST_FONT].
+ */
+internal fun fittingFont(font: Float, grid: Pair<Int, Int>, own: Pair<Int, Int>, most: Float): Float {
+    val scale = minOf(grid.first.toFloat() / own.first, grid.second.toFloat() / own.second)
+    return (font * scale).coerceIn(LEAST_FONT, most)
+}
+
+/** How long "you're only watching" shows after typing into a watched terminal (ms). */
+private const val REFUSED_MS = 3000L
+
+/** A watched terminal's grid changed (rotation, the keyboard): it's painted again once that settles (ms). */
+private const val REPAINT_MS = 150L
 
 /** Everything here runs on the main thread (the scope is the activity's composition). */
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -97,8 +137,8 @@ class TerminalHost(
     private val scope: CoroutineScope,
     /** A host's client while it's connected. */
     private val client: (host: String) -> Flow<Client?>,
-    /** A terminal's size as its core has it, before this viewer sizes it. */
-    private val sizeOf: (address: String) -> Pair<Int, Int>?,
+    /** A terminal's size as its core has it, as it changes. */
+    private val sizes: (address: String) -> Flow<Pair<Int, Int>?>,
 ) {
     // Most recently shown last; the last one is on screen.
     private val kept = LinkedHashMap<String, Live>()
@@ -109,6 +149,26 @@ class TerminalHost(
     val state: StateFlow<PaneState> = shown
         .flatMapLatest { it?.state ?: flowOf(PaneState.Waiting) }
         .stateIn(scope, SharingStarted.Eagerly, PaneState.Waiting)
+
+    /** The terminal on screen is only watched: see [takeOver]. */
+    val observing: StateFlow<Boolean> = shown
+        .flatMapLatest { it?.observing ?: flowOf(true) }
+        .stateIn(scope, SharingStarted.Eagerly, true)
+
+    private val _refused = MutableStateFlow(false)
+
+    /** You just typed into a terminal that's only watched: true for a moment, to say so. */
+    val refused: StateFlow<Boolean> = _refused
+    private val forget = Runnable { _refused.value = false }
+
+    private fun refuse() {
+        _refused.value = true
+        main.removeCallbacks(forget)
+        main.postDelayed(forget, REFUSED_MS)
+    }
+
+    /** Your font size (dp). */
+    private var font = 14f
 
     private val view: TerminalView? get() = shown.value?.view
 
@@ -121,7 +181,8 @@ class TerminalHost(
      * left, or a fresh one (ghostty's grid belongs to one stream).
      */
     fun show(address: String): TerminalView {
-        shown.value?.let { if (it !== kept[address]) it.stream?.focus(false) }
+        // Leaving one gives it back its own size.
+        shown.value?.let { if (it !== kept[address]) observe(it) }
         val live = kept.remove(address) ?: attach(address)
         kept[address] = live
         // The oldest beyond what's kept let go of their streams.
@@ -130,38 +191,115 @@ class TerminalHost(
             kept.remove(oldest)?.let(::free)
         }
         shown.value = live
-        live.stream?.focus(true)
         live.view.detach()
         return live.view
     }
 
+    /** Takes the terminal on screen over: it's sized to this screen, and typing goes to it. */
+    fun takeOver() {
+        val live = shown.value ?: return
+        if (!live.observing.value) return
+        live.observing.value = false
+        // Your font size first: the program is given the grid that makes.
+        fit(live)
+        live.view.observeOnly = false
+        _refused.value = false
+    }
+
+    /** Only watches every terminal: out of sight, or off the terminal screen. */
+    fun observeAll() = kept.values.forEach(::observe)
+
+    private fun observe(live: Live) {
+        if (live.observing.value) return
+        live.view.observeOnly = true
+        live.observing.value = true
+        fit(live)
+    }
+
+    /**
+     * Sets the font: yours when the terminal is this screen's; watched, small
+     * enough for all of it to show where it can, since the program draws for
+     * its own size and anything narrower would only wrap and cut it.
+     */
+    private fun fit(live: Live) {
+        val v = live.view
+        fun set(dp: Float) {
+            live.font = dp
+            v.setFontSize(dp)
+        }
+        val own = live.own.takeIf { live.observing.value }
+        if (own == null) set(font)
+        else for (i in 1..8) {
+            if (live.font == 0f) set(font)
+            val grid = v.gridSize ?: break
+            val holds = grid.first >= own.first && grid.second >= own.second
+            val next = fittingFont(live.font, grid, own, font)
+            // As big as it goes: growing by a hair would only end up over it.
+            if (holds && next <= live.font * 1.05f && live.font <= font) break
+            if (!holds && live.font <= LEAST_FONT) break
+            set(
+                when {
+                    !holds -> minOf(next, live.font - 0.1f).coerceAtLeast(LEAST_FONT)
+                    next < font -> next * 0.98f
+                    else -> font
+                },
+            )
+        }
+        live.grid.value = v.gridSize
+    }
+
     private fun attach(address: String): Live {
-        val size = MutableStateFlow<Pair<Int, Int>?>(null)
         val made = TerminalView(context)
         val live = Live(made, MutableStateFlow(PaneState.Waiting))
-        made.onInput = { bytes -> live.stream?.write(bytes) }
-        made.onResize = { cols, rows ->
-            size.value = cols to rows
-            live.stream?.resize(cols, rows)
+        made.observeOnly = true
+        made.onInput = { bytes ->
+            if (!live.observing.value) live.stream?.write(bytes)
+            // The core would drop it; the program's own questions are its own screen's to answer.
+            else if (!live.parsing) refuse()
+        }
+        made.onResize = { cols, rows -> live.stream?.resize(cols, rows) }
+        // Laid out, or laid out anew (rotation, the keyboard).
+        made.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            when {
+                made.gridSize == live.grid.value -> {}
+                live.observing.value -> fit(live)
+                // Yours: a font you pinched stays.
+                else -> live.grid.value = made.gridSize
+            }
         }
         made.onLink = ::openLink
         made.onImages = { sendImages(address, it) }
         live.job = scope.launch {
-            var seen = false
-            // Attach once there's a client and a size; a later resize (the keyboard,
-            // rotation) goes to the live stream, never a fresh attach.
-            combine(client(hostOf(address)), size) { c, s -> c to (s != null) }.distinctUntilChanged().collectLatest { (c, sized) ->
-                val s = size.value
-                if (c == null || !sized || s == null) {
+            launch {
+                sizes(address).collect {
+                    live.own = it
+                    if (live.observing.value) fit(live)
+                }
+            }
+            // The connection it was last attached over: another one means the line dropped,
+            // the same one that you took it over, or back.
+            var last: Client? = null
+            // Attach once there's a client and a grid. Taken over, a later resize (the
+            // keyboard, rotation) goes to the live stream, never a fresh attach. Watched, the
+            // program won't draw again for a grid that changed here: a fresh attach paints it.
+            combine(client(hostOf(address)), live.observing, live.grid) { c, observe, grid ->
+                Want(c, observe, if (observe) grid else grid?.let { 0 to 0 })
+            }.distinctUntilChanged().collectLatest { (c, observe, laid) ->
+                // The program exited: its last screen and why stay.
+                if (live.state.value is PaneState.Ended && (c == null || c === last)) return@collectLatest
+                if (c == null || laid == null) {
                     live.state.value = PaneState.Waiting
                     return@collectLatest
                 }
+                if (observe && last != null) delay(REPAINT_MS)
+                val own = live.own
+                val s = if (observe) own ?: laid else made.gridSize ?: laid
                 live.state.value = PaneState.Attaching
                 // Attaching at another size resizes the program: the core's first paint
                 // is its old frame cut to the new size, and the program redraws right
                 // after. Show neither the old frame nor the jump: hold the grid until
                 // its output pauses.
-                val settling = sizeOf(address)?.let { it != s } ?: false
+                val settling = !observe && own != null && own != s
                 val settled = Runnable {
                     made.held = false
                     if (live.stream != null) live.state.value = PaneState.Live
@@ -170,14 +308,25 @@ class TerminalHost(
                 // that never stops printing shows too.
                 val cap = Runnable { settled.run() }
                 val a = try {
-                    c.attach(localOf(address), AttachOptions(s.first, s.second, history = 2000, resumed = seen, display = display))
+                    c.attach(
+                        localOf(address),
+                        AttachOptions(
+                            s.first,
+                            s.second,
+                            history = 2000,
+                            observe = observe.takeIf { it },
+                            resumed = last != null && last !== c,
+                            // The program's own screen says what colors it's on.
+                            display = display.takeIf { !observe },
+                        ),
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     live.state.value = PaneState.Failed(e.reason)
                     return@collectLatest
                 }
-                seen = true
+                last = c
                 live.stream = a
                 if (settling) {
                     made.held = true
@@ -196,18 +345,26 @@ class TerminalHost(
                     budgetMs = PARSE_BUDGET_MS,
                     write = { chunk ->
                         if (live.stream === a) {
-                            made.write(chunk)
+                            live.parsing = true
+                            try {
+                                made.write(chunk)
+                            } finally {
+                                live.parsing = false
+                            }
                             // Parsed: credit the stream for them.
                             a.consumed(chunk.size)
                         }
                     },
                     ended = { end ->
-                        if (live.stream === a) live.stream = null
-                        when (end) {
-                            is End.Lost -> live.state.value = PaneState.Waiting
-                            is End.Closed -> {
-                                made.finish()
-                                live.state.value = PaneState.Ended(end.summary)
+                        // Not when it was closed here, to attach another way: the program is still running.
+                        if (live.stream === a) {
+                            live.stream = null
+                            when (end) {
+                                is End.Lost -> live.state.value = PaneState.Waiting
+                                is End.Closed -> {
+                                    made.finish()
+                                    live.state.value = PaneState.Ended(end.summary)
+                                }
                             }
                         }
                     },
@@ -220,7 +377,7 @@ class TerminalHost(
                 )
                 a.onData(backlog::add)
                 a.onEnd(backlog::end)
-                a.focus(shown.value === live)
+                if (!observe) a.focus(shown.value === live)
                 if (!settling) live.state.value = PaneState.Live
                 try {
                     awaitCancellation()
@@ -246,9 +403,11 @@ class TerminalHost(
 
     /** Draws with the user's font and the Herdr palette in use (the terminal on screen's). */
     fun style(prefs: Prefs, colors: HerdrColors) {
-        val v = view ?: return
+        val live = shown.value ?: return
+        val v = live.view
         v.setTypeface(typeface(prefs.font))
-        v.setFontSize(prefs.fontSize.toFloat())
+        font = prefs.fontSize.toFloat()
+        fit(live)
         v.setLigatures(prefs.drawLigatures)
         v.setKeyBar(
             when {
@@ -276,7 +435,7 @@ class TerminalHost(
         )
         if (next != display) {
             display = next
-            for (live in kept.values) live.stream?.facts(next)
+            for (l in kept.values) if (!l.observing.value) l.stream?.facts(next)
         }
         v.setKeyColors(
             KeyColors(
@@ -331,6 +490,11 @@ class TerminalHost(
      */
     private fun send(address: String, uris: List<Uri>, files: Boolean) {
         if (uris.isEmpty()) return
+        // Its path is pasted, which is typing.
+        if (kept[address]?.observing?.value != false) {
+            Toast.makeText(context, "Only watching this terminal: take it over first, then send.", Toast.LENGTH_LONG).show()
+            return
+        }
         fun count(by: Int) = inFlight.update { (i, f) -> if (files) i to f + by else i + by to f }
         scope.launch {
             count(uris.size)
