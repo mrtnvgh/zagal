@@ -14,9 +14,16 @@ const Session = grid.Session;
 const alloc = std.heap.c_allocator;
 const log_tag = "herdr-terminal";
 
+fn toHandle(session: *Session) c.jlong {
+    // Android ARM64 enables top-byte pointer tagging (Scudo/TBI sets bit 63,
+    // e.g. 0xb4...), so pointers exceed i64::MAX and must be bit-cast, not @intCast.
+    return @bitCast(@as(u64, @intFromPtr(session)));
+}
+
 fn fromHandle(handle: c.jlong) ?*Session {
     if (handle == 0) return null;
-    return @ptrFromInt(@as(usize, @intCast(handle)));
+    const bits: u64 = @bitCast(handle);
+    return @ptrFromInt(@as(usize, @intCast(bits)));
 }
 
 fn logWarn(comptime fmt: []const u8, args: anytype) void {
@@ -163,7 +170,7 @@ fn create(
         logWarn("failed to create terminal session: {s}", .{@errorName(err)});
         return 0;
     };
-    return @intCast(@intFromPtr(session));
+    return toHandle(session);
 }
 
 fn free(_: Env, _: c.jobject, handle: c.jlong) callconv(.c) void {
@@ -267,8 +274,9 @@ fn snapshot(
     if (buffer == null) return -1;
     const base_ptr: ?[*]u8 = @ptrCast(jni(env).GetDirectBufferAddress.?(env, buffer));
     const base = base_ptr orelse return -1;
-    const cap: usize = @intCast(jni(env).GetDirectBufferCapacity.?(env, buffer));
-    if (cap < grid.header_bytes) return -1;
+    const raw_cap = jni(env).GetDirectBufferCapacity.?(env, buffer);
+    if (raw_cap < grid.header_bytes) return -1;
+    const cap: usize = @intCast(raw_cap);
     return grid.fillSnapshot(session, base[0..cap]) catch -1;
 }
 
