@@ -1,5 +1,9 @@
-# Development shell for Zagal (Kotlin/Compose Android app + Zig libghostty-vt JNI).
-# Run with `nix-shell` from the repo root.
+# Development shell for building, running, and debugging Zagal
+# (Kotlin/Compose Android app + Zig libghostty-vt JNI).
+#
+# Usage:
+#   nix-shell                         # Build, test, and debug on a USB/Wi-Fi Android device
+#   nix-shell --arg withEmulator true # Also include the Android emulator + x86_64 system image
 {
   pkgs ? import <nixpkgs> {
     config = {
@@ -7,6 +11,7 @@
       android_sdk.accept_license = true;
     };
   },
+  withEmulator ? false,
 }:
 
 let
@@ -20,8 +25,10 @@ let
     ];
     includeNDK = true;
     ndkVersions = [ ndkVersion ];
-    includeEmulator = false;
-    includeSystemImages = false;
+    includeEmulator = withEmulator;
+    includeSystemImages = withEmulator;
+    systemImageTypes = pkgs.lib.optionals withEmulator [ "google_apis" ];
+    abiVersions = pkgs.lib.optionals withEmulator [ "x86_64" ];
   };
   androidSdkRoot = "${android.androidsdk}/libexec/android-sdk";
   aapt2 = "${androidSdkRoot}/build-tools/${buildToolsVersion}/aapt2";
@@ -31,6 +38,11 @@ pkgs.mkShell {
     jdk21
     zig_0_17
     android.androidsdk
+    scrcpy
+    openssh
+    hyperfine
+    python3
+    git
   ];
 
   JAVA_HOME = "${pkgs.jdk21.home}";
@@ -42,6 +54,6 @@ pkgs.mkShell {
   GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${aapt2}";
 
   shellHook = ''
-    export PATH="${androidSdkRoot}/platform-tools:${androidSdkRoot}/build-tools/${buildToolsVersion}:$PATH"
+    export PATH="${androidSdkRoot}/platform-tools:${androidSdkRoot}/build-tools/${buildToolsVersion}${pkgs.lib.optionalString withEmulator ":${androidSdkRoot}/emulator:${androidSdkRoot}/cmdline-tools/latest/bin"}:$PATH"
   '';
 }
