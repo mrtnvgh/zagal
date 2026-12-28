@@ -76,6 +76,8 @@ data class Prefs(
     val sectionFolds: Map<String, Boolean> = emptyMap(),
     /** The usage limits, folded to one line. */
     val limitsCollapsed: Boolean = false,
+    /** Open terminals read-only at their desktop size until you tap to take control. */
+    val observeByDefault: Boolean = false,
 )
 
 data class FontChoice(val family: String?, val label: String, val ligatures: Boolean)

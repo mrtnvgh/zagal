@@ -291,7 +291,7 @@ private fun SizePill(host: TerminalHost) {
     val observing by host.observing.collectAsStateWithLifecycle()
     val scheme = MaterialTheme.colorScheme
     Surface(
-        onClick = { if (observing) host.takeOver() else host.observeAll() },
+        onClick = { if (observing) host.takeOver() else host.observeCurrent() },
         modifier = Modifier.padding(horizontal = 8.dp).testTag("size-pill").semantics {
             stateDescription = if (observing) "Watching at its own size" else "Fitted to this screen"
         },

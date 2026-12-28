@@ -92,12 +92,15 @@ private const val SETTLE_MAX_MS = 100L
 private const val PARSE_BUDGET_MS = 8L
 
 /** One attached terminal: its view, its stream and how the attach is going. */
-private class Live(val view: TerminalView, val state: MutableStateFlow<PaneState>) {
+private class Live(val view: TerminalView, val state: MutableStateFlow<PaneState>, initialObserve: Boolean) {
     var job: Job? = null
     var stream: Attached? = null
 
     /** Watched, at its own size and without input; else it's this screen's. */
-    val observing = MutableStateFlow(true)
+    val observing = MutableStateFlow(initialObserve)
+
+    /** True only when the user explicitly switched this terminal into Observe via the pill. */
+    var manualObserve = false
 
     /** The program's size, as its core has it. */
     var own: Pair<Int, Int>? = null
@@ -144,6 +147,8 @@ class TerminalHost(
     private val sizes: (address: String) -> Flow<Pair<Int, Int>?>,
     /** Whether this phone just made it: asked as it's shown, true once. */
     private val madeHere: (address: String) -> Boolean,
+    /** Whether terminals open read-only (Observe) by default; false opens directly in Fit mode. */
+    private val observeByDefault: () -> Boolean = { false },
 ) {
     // Most recently shown last; the last one is on screen.
     private val kept = LinkedHashMap<String, Live>()
@@ -186,9 +191,11 @@ class TerminalHost(
      * left, or a fresh one (ghostty's grid belongs to one stream).
      */
     fun show(address: String): TerminalView {
-        // Leaving one gives it back its own size.
-        shown.value?.let { if (it !== kept[address]) observe(it) }
-        val live = kept.remove(address) ?: attach(address)
+        // Leaving one gives it back its own size while off-screen.
+        shown.value?.let { if (it !== kept[address]) observe(it, manual = it.manualObserve) }
+        val made = madeHere(address)
+        val wantObserve = observeByDefault() && !made
+        val live = kept.remove(address) ?: attach(address, initialObserve = wantObserve)
         kept[address] = live
         // The oldest beyond what's kept let go of their streams.
         while (kept.size > KEPT) {
@@ -196,7 +203,7 @@ class TerminalHost(
             kept.remove(oldest)?.let(::free)
         }
         shown.value = live
-        if (madeHere(address)) takeOver()
+        if (made || (!wantObserve && !live.manualObserve)) takeOver()
         else if (live.observing.value) live.view.hideKeyboard()
         live.view.detach()
         return live.view
@@ -205,6 +212,7 @@ class TerminalHost(
     /** Takes the terminal on screen over: it's sized to this screen, and typing goes to it. */
     fun takeOver(showKeyboard: Boolean = false) {
         val live = shown.value ?: return
+        live.manualObserve = false
         if (live.observing.value) {
             live.observing.value = false
             live.pinched = false
@@ -214,6 +222,18 @@ class TerminalHost(
             _refused.value = false
         }
         if (showKeyboard) live.view.showKeyboard()
+    }
+
+    /** Switches the terminal on screen into Observe mode explicitly until you tap Fit. */
+    fun observeCurrent() {
+        val live = shown.value ?: return
+        observe(live, manual = true)
+    }
+
+    /** App returned to foreground: restore Fit on the active terminal unless Observe is preferred. */
+    fun onForeground() {
+        val live = shown.value ?: return
+        if (screens > 0 && !observeByDefault() && !live.manualObserve) takeOver()
     }
 
     /** How many terminal screens there are: two for a moment, when one takes the other's place. */
@@ -231,9 +251,10 @@ class TerminalHost(
     }
 
     /** Only watches every terminal: out of sight, or off the terminal screen. */
-    fun observeAll() = kept.values.forEach(::observe)
+    fun observeAll() = kept.values.forEach { observe(it, manual = it.manualObserve) }
 
-    private fun observe(live: Live) {
+    private fun observe(live: Live, manual: Boolean) {
+        live.manualObserve = manual
         if (live.observing.value) return
         live.view.observeOnly = true
         live.observing.value = true
@@ -274,10 +295,10 @@ class TerminalHost(
         live.grid.value = v.gridSize
     }
 
-    private fun attach(address: String): Live {
+    private fun attach(address: String, initialObserve: Boolean): Live {
         val made = TerminalView(context)
-        val live = Live(made, MutableStateFlow(PaneState.Waiting))
-        made.observeOnly = true
+        val live = Live(made, MutableStateFlow(PaneState.Waiting), initialObserve)
+        made.observeOnly = initialObserve
         made.onInput = { bytes ->
             if (!live.observing.value) live.stream?.write(bytes)
             // The core would drop it; the program's own questions are its own screen's to answer.

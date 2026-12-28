@@ -490,6 +490,13 @@ private fun TerminalSection(vm: SettingsViewModel) {
     SwitchItem("Programs can copy", prefs.clipboardWrite, "Lets vim, tmux and agents put text on this phone's clipboard") {
         vm.setPrefs { it.copy(clipboardWrite = !it.clipboardWrite) }
     }
+    SwitchItem(
+        "Watch before typing (Observe)",
+        prefs.observeByDefault,
+        "Keep a terminal at its desktop size until you tap Observe to type. Off: fit this screen and type right away.",
+    ) {
+        vm.setPrefs { it.copy(observeByDefault = !it.observeByDefault) }
+    }
 }
 
 @Composable
