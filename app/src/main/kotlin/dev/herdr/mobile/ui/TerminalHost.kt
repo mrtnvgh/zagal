@@ -9,7 +9,8 @@
 // A terminal is watched (`observe`) until you take it over: it keeps the size
 // its own screen gave it, here drawn as small as that needs, and the core
 // takes nothing typed here. Taken over (Fit), it's this screen's size and
-// this keyboard's, until you leave it.
+// this keyboard's, until you leave it. One this phone just made starts that
+// way: no other screen has a size it would lose.
 
 package dev.herdr.mobile.ui
 
@@ -139,6 +140,8 @@ class TerminalHost(
     private val client: (host: String) -> Flow<Client?>,
     /** A terminal's size as its core has it, as it changes. */
     private val sizes: (address: String) -> Flow<Pair<Int, Int>?>,
+    /** Whether this phone just made it: asked as it's shown, true once. */
+    private val madeHere: (address: String) -> Boolean,
 ) {
     // Most recently shown last; the last one is on screen.
     private val kept = LinkedHashMap<String, Live>()
@@ -191,6 +194,7 @@ class TerminalHost(
             kept.remove(oldest)?.let(::free)
         }
         shown.value = live
+        if (madeHere(address)) takeOver()
         live.view.detach()
         return live.view
     }
@@ -204,6 +208,20 @@ class TerminalHost(
         fit(live)
         live.view.observeOnly = false
         _refused.value = false
+    }
+
+    /** How many terminal screens there are: two for a moment, when one takes the other's place. */
+    private var screens = 0
+
+    fun screenShown() {
+        screens++
+    }
+
+    /** Off the terminal screen, its terminal gets its own size back; not when another screen of it is already there. */
+    fun screenGone() {
+        screens--
+        // A screen in its place counts itself only after this one is gone.
+        main.post { if (screens == 0) observeAll() }
     }
 
     /** Only watches every terminal: out of sight, or off the terminal screen. */

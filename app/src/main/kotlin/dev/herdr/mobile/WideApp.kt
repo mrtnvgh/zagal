@@ -1,5 +1,5 @@
 // The tablet's one screen, as the desktop's main layout: a sidebar (brand and
-// connection, spaces over agents, settings at the foot) beside the open
+// connection, spaces over agents, usage limits and settings at the foot) beside the open
 // terminal and its tabs. The phone's lists and terminal, arranged side by side.
 // The sidebar folds to a rail, as the desktop's does.
 
@@ -55,19 +55,30 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.herdr.mobile.session.Prefs
 import dev.herdr.mobile.ui.AgentsList
 import dev.herdr.mobile.ui.ConnectionBadge
+import dev.herdr.mobile.ui.LimitsViewModel
 import dev.herdr.mobile.ui.Lucide
+import dev.herdr.mobile.ui.ResumeButton
 import dev.herdr.mobile.ui.SettingsScreen
 import dev.herdr.mobile.ui.SortButton
 import dev.herdr.mobile.ui.SpacesList
+import dev.herdr.mobile.ui.TeamActionsViewModel
 import dev.herdr.mobile.ui.TerminalHost
 import dev.herdr.mobile.ui.TerminalScreen
+import dev.herdr.mobile.ui.UsageLimitsBlock
 
 /** The sidebar's width: the desktop's 268 and what bigger touch targets add. And its rail's. */
 private val SIDEBAR = 300.dp
 private val RAIL = 64.dp
 
 @Composable
-fun WideApp(main: MainViewModel, host: TerminalHost, prefs: Prefs, onAsk: (String) -> Unit) {
+fun WideApp(
+    main: MainViewModel,
+    limits: LimitsViewModel,
+    team: TeamActionsViewModel,
+    host: TerminalHost,
+    prefs: Prefs,
+    onAsk: (String) -> Unit,
+) {
     val session by main.session.collectAsStateWithLifecycle()
     var settings by rememberSaveable { mutableStateOf(false) }
     val rail = !prefs.sidebar
@@ -77,6 +88,8 @@ fun WideApp(main: MainViewModel, host: TerminalHost, prefs: Prefs, onAsk: (Strin
         main.start()
         settings = false
     }
+
+    LaunchedEffect(team) { team.opened.collect(open) }
 
     // Links (a notification, zagal://…) pick what the one screen shows.
     fun follow(intent: Intent?) {
@@ -120,10 +133,18 @@ fun WideApp(main: MainViewModel, host: TerminalHost, prefs: Prefs, onAsk: (Strin
             Section("Spaces", rail, Modifier.weight(1f)) { SpacesList(appViewModel(), open, dense = true, rail = rail) }
             HorizontalDivider()
             val agents: AgentsViewModel = appViewModel()
-            Section("Agents", rail, Modifier.weight(1f), actions = { SortButton(agents, Modifier.size(32.dp)) }) {
-                AgentsList(agents, open, onAsk, onAddHost = { settings = true }, dense = true, rail = rail)
+            Section("Agents", rail, Modifier.weight(1f), actions = {
+                ResumeButton(team, Modifier.size(32.dp))
+                SortButton(agents, Modifier.size(32.dp))
+            }) {
+                AgentsList(agents, open, onAsk, team::open, onAddHost = { settings = true }, dense = true, rail = rail)
             }
             HorizontalDivider()
+            val limited by limits.state.collectAsStateWithLifecycle()
+            if (limited.available) {
+                UsageLimitsBlock(limits, prefs.limitsCollapsed, rail, main::toggleLimits)
+                HorizontalDivider()
+            }
             val footer = Modifier.selectable(settings, role = Role.Tab) { settings = !settings }
             val on = if (settings) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
             if (rail) {

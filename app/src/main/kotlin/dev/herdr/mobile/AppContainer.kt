@@ -11,6 +11,7 @@ import dev.herdr.mobile.session.Actions
 import dev.herdr.mobile.session.AgentOps
 import dev.herdr.mobile.session.Live
 import dev.herdr.mobile.session.LocalNetwork
+import dev.herdr.mobile.session.MadeHere
 import dev.herdr.mobile.session.Networks
 import dev.herdr.mobile.session.SpaceGit
 import dev.herdr.mobile.session.Store
@@ -56,6 +57,7 @@ class AppContainer(context: Context) {
     val live = Live(store, key, localNetwork, Networks(context), scope)
     val actions = Actions(live)
     val selection = Selection(store, scope)
+    val made = MadeHere()
     val git = SpaceGit(live, scope)
     val agents = AgentOps(live, scope)
 

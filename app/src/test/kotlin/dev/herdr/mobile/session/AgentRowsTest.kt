@@ -42,9 +42,24 @@ class AgentRowsTest {
         )
         assertEquals(
             listOf("# Pinned 1", "t6", "# Blocked 1", "t4", "# Done 1", "t5", "# Working 2", "t3", "t2", "# Idle 1", "t1"),
-            s.rows(),
+            s.rows(sections = mapOf(IDLE_SECTION to false)),
         )
-        assertEquals(listOf("# Idle 1"), s.rows(sections = mapOf("status:Idle" to true)).takeLast(1))
+    }
+
+    @Test
+    fun idleStartsFoldedAndTheRestOpen() {
+        val s = session(agent("t1", "idle", seen = true), agent("t2", "working"))
+        assertEquals(listOf("# Working 1", "t2", "# Idle 1"), s.rows())
+        val opened = emptyMap<String, Boolean>().withSection(IDLE_SECTION, folded = false)
+        assertEquals(listOf("# Working 1", "t2", "# Idle 1", "t1"), s.rows(sections = opened))
+        // Folded before folding was how it starts: still folded.
+        assertEquals("# Idle 1", s.rows(sections = mapOf(IDLE_SECTION to true)).last())
+        val both = opened.withSection("status:Working", folded = true)
+        assertEquals(listOf("# Working 1", "# Idle 1", "t1"), s.rows(sections = both))
+        // Back to how they start: nothing to keep.
+        assertTrue(both.withSection(IDLE_SECTION, folded = true).withSection("status:Working", folded = false).isEmpty())
+        // By space there's no idle section: a space's idle agents show.
+        assertEquals(listOf("# one 1", "t1"), session(agent("t1", "idle", seen = true), spaces = listOf(space("sp1", "one", "t1"))).rows(BY_SPACE))
     }
 
     private val team = arrayOf(

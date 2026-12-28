@@ -70,18 +70,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import herdr.core.SurveyOption
+import kotlinx.coroutines.flow.Flow
 
 /** The open question's sheet, if there's one, and what's said once it's gone. Mounted once, over the whole app. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AskUserSheet(vm: AskViewModel) {
     val sheet by vm.sheet.collectAsStateWithLifecycle()
-    val notices = remember { SnackbarHostState() }
-    LaunchedEffect(vm) { vm.notices.collect { notices.showSnackbar(it) } }
-    // Above the phone's navigation bar.
-    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 80.dp), contentAlignment = Alignment.BottomCenter) {
-        SnackbarHost(notices, Modifier.testTag("ask-notice"))
-    }
+    Notices(vm.notices, "ask-notice")
     val form = sheet?.form ?: return
     ModalBottomSheet(
         onDismissRequest = vm::close,
@@ -99,6 +95,17 @@ fun AskUserSheet(vm: AskViewModel) {
             HorizontalDivider()
             Footer(form, vm)
         }
+    }
+}
+
+/** What a sheet's state has to say once the sheet is gone, over the whole app. */
+@Composable
+internal fun Notices(said: Flow<String>, tag: String) {
+    val notices = remember { SnackbarHostState() }
+    LaunchedEffect(said) { said.collect { notices.showSnackbar(it) } }
+    // Above the phone's navigation bar.
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 80.dp), contentAlignment = Alignment.BottomCenter) {
+        SnackbarHost(notices, Modifier.testTag(tag))
     }
 }
 

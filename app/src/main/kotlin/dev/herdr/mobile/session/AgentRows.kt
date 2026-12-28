@@ -19,6 +19,13 @@ data class Lead(val terminal: Terminal, val node: TeamNode) {
 const val BY_PRIORITY = "priority"
 const val BY_SPACE = "grouped"
 
+/** The priority list's idle section: folded until you open it, as the desktop's. */
+val IDLE_SECTION = "status:${Attention.Idle.name}"
+
+/** [Prefs.sectionFolds] with a section folded or not: only what differs from how it starts is kept. */
+fun Map<String, Boolean>.withSection(id: String, folded: Boolean): Map<String, Boolean> =
+    if (folded == (id == IDLE_SECTION)) this - id else this + (id to folded)
+
 sealed interface AgentItem {
     val key: String
 
@@ -94,7 +101,7 @@ fun Session.needYou(): Int = leads().count { it.state == Attention.Blocked }
 /**
  * The list, top to bottom: pinned agents, then sections by [sort]. [folds]:
  * whose helpers are folded away (never while one of them needs you);
- * [sections]: which sections are.
+ * [sections]: which sections are, where that isn't how they start ([withSection]).
  */
 fun Session.agentItems(sort: String, folds: Map<String, Boolean>, sections: Map<String, Boolean>): List<AgentItem> {
     val grouped = sort == BY_SPACE
@@ -126,7 +133,7 @@ fun Session.agentItems(sort: String, folds: Map<String, Boolean>, sections: Map<
 
     return buildList {
         for ((id, g) in groups) {
-            val open = sections[id] != true
+            val open = !(sections[id] ?: (id == IDLE_SECTION))
             add(AgentItem.Section(id, g.title, g.members.size, g.status, g.members.maxBy { it.state.priority }, open))
             if (!open) continue
             for (lead in g.members) {

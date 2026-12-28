@@ -19,6 +19,9 @@ import herdr.core.spaceOf
 import herdr.core.tabFolder
 import kotlinx.coroutines.CancellationException
 
+/** What to open: a terminal just made (`made`), or one that was there. */
+data class Opened(val address: String, val made: Boolean)
+
 /** What closing asks before it happens. */
 data class Prompt(val title: String, val detail: String, val confirm: String)
 
@@ -124,11 +127,11 @@ class Actions(private val live: Live) {
     }
 
     /** The space showing a checkout, else a new one there: what to open. */
-    suspend fun openCheckout(host: String, machine: String?, checkout: Checkout, all: List<Checkout>): String? {
+    suspend fun openCheckout(host: String, machine: String?, checkout: Checkout, all: List<Checkout>): Opened? {
         val s = snapshot(host)
         val there = s?.let { spaceOf(checkout.path, all, machine, it.spaces, it.terminals) }
-        if (there != null) return there.tabs.firstOrNull()?.terminals?.firstOrNull()?.let { ref(host, it) }
-        return herdr.core.newSpace(client(host), machine, folder = checkout.path).on(host).address
+        if (there != null) return there.tabs.firstOrNull()?.terminals?.firstOrNull()?.let { Opened(ref(host, it), made = false) }
+        return Opened(herdr.core.newSpace(client(host), machine, folder = checkout.path).on(host).address, made = true)
     }
 
     suspend fun removeRisk(host: String, machine: String?, repo: Repo): RemoveRisk =

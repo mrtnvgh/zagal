@@ -72,7 +72,7 @@ data class Prefs(
     val agentSort: String = BY_PRIORITY,
     /** Agents (app-wide address) whose helpers are folded away. */
     val helperFolds: Map<String, Boolean> = emptyMap(),
-    /** The agents list's sections that are folded, by id. */
+    /** The agents list's sections you folded or opened, by id; the others are as they start (idle folded, the rest open). */
     val sectionFolds: Map<String, Boolean> = emptyMap(),
     /** The usage limits, folded to one line. */
     val limitsCollapsed: Boolean = false,

@@ -71,12 +71,17 @@ import dev.herdr.mobile.ui.AgentsScreen
 import dev.herdr.mobile.ui.AskUserSheet
 import dev.herdr.mobile.ui.AskViewModel
 import dev.herdr.mobile.ui.HerdrTheme
+import dev.herdr.mobile.ui.LimitsViewModel
 import dev.herdr.mobile.ui.LoadingScreen
 import dev.herdr.mobile.ui.Lucide
+import dev.herdr.mobile.ui.ResumeSheet
 import dev.herdr.mobile.ui.SettingsScreen
 import dev.herdr.mobile.ui.SpacesScreen
+import dev.herdr.mobile.ui.TeamActionsSheet
+import dev.herdr.mobile.ui.TeamActionsViewModel
 import dev.herdr.mobile.ui.TerminalHost
 import dev.herdr.mobile.ui.TerminalScreen
+import dev.herdr.mobile.ui.UsageLimitsSheet
 import dev.herdr.mobile.ui.herdr
 import kotlinx.serialization.Serializable
 import android.graphics.Color as AndroidColor
@@ -150,8 +155,13 @@ class MainActivity : FragmentActivity() {
                 Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
                     if (loaded) {
                         val ask: AskViewModel = appViewModel()
-                        App(main, ask::open)
+                        val limits: LimitsViewModel = appViewModel()
+                        val team: TeamActionsViewModel = appViewModel()
+                        App(main, limits, team, ask::open)
                         AskLinks(ask::open)
+                        UsageLimitsSheet(limits)
+                        TeamActionsSheet(team, onAsk = { ask.open(it) })
+                        ResumeSheet(team)
                         AskUserSheet(ask)
                     }
                 }
@@ -172,6 +182,7 @@ class MainActivity : FragmentActivity() {
         // In a pocket: nothing here is being looked at, and no terminal is held at this phone's size.
         container.live.onAppBackground()
         terminals?.observeAll()
+        container.made.clear()
     }
 }
 
@@ -235,7 +246,7 @@ fun Opening(main: MainViewModel) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun App(main: MainViewModel, ask: (address: String, question: String?) -> Unit) {
+private fun App(main: MainViewModel, limits: LimitsViewModel, team: TeamActionsViewModel, ask: (address: String, question: String?) -> Unit) {
     val nav = rememberNavController()
     val context = LocalContext.current
     val session by main.session.collectAsStateWithLifecycle()
@@ -244,7 +255,7 @@ private fun App(main: MainViewModel, ask: (address: String, question: String?) -
     // The live terminal belongs to the activity, not the screen: leaving the
     // Terminal tab keeps its grid and its stream.
     val scope = rememberCoroutineScope()
-    val host = remember { TerminalHost(context, scope, main::client, main::sizes) }
+    val host = remember { TerminalHost(context, scope, main::client, main::sizes, main::takeMade) }
     DisposableEffect(host) {
         val activity = context as? MainActivity
         activity?.terminals = host
@@ -257,12 +268,13 @@ private fun App(main: MainViewModel, ask: (address: String, question: String?) -
     val onAsk: (String) -> Unit = { ask(it, null) }
 
     // A tablet (Material's expanded width): one screen with a sidebar instead of tabs.
-    if (LocalConfiguration.current.screenWidthDp >= 840) return WideApp(main, host, prefs, onAsk)
+    if (LocalConfiguration.current.screenWidthDp >= 840) return WideApp(main, limits, team, host, prefs, onAsk)
 
     val openTerminal: (String) -> Unit = { address ->
         main.select(address)
         nav.tab(Terminal())
     }
+    LaunchedEffect(team) { team.opened.collect(openTerminal) }
     OnNewIntent { if (it.data?.host != "ask") nav.handleDeepLink(it) }
     val entry by nav.currentBackStackEntryAsState()
     Scaffold(
@@ -295,7 +307,7 @@ private fun App(main: MainViewModel, ask: (address: String, question: String?) -
         Box(Modifier.padding(inner).consumeWindowInsets(inner)) {
             NavHost(nav, startDestination = Agents) {
                 composable<Agents>(deepLinks = links<Agents>("agents")) {
-                    AgentsScreen(appViewModel(), openTerminal, onAsk) { nav.tab(Settings) }
+                    AgentsScreen(appViewModel(), limits, team, openTerminal, onAsk) { nav.tab(Settings) }
                 }
                 composable<Spaces>(deepLinks = links<Spaces>("spaces")) {
                     SpacesScreen(appViewModel(), openTerminal)

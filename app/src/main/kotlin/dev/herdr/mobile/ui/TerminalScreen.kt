@@ -129,7 +129,10 @@ fun TerminalScreen(
         onDispose { vm.setVisible(emptyList()) }
     }
     // Leaving the screen gives the terminal back its own size.
-    DisposableEffect(host) { onDispose { host.observeAll() } }
+    DisposableEffect(host) {
+        host.screenShown()
+        onDispose { host.screenGone() }
+    }
     // A terminal that's gone (its tab closed) frees its view once there's nothing to show.
     LaunchedEffect(address) { if (address.isEmpty()) host.release() }
 

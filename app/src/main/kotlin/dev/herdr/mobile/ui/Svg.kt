@@ -111,5 +111,10 @@ object Lucide {
     val Paperclip @Composable get() = svgPainter("lucide/paperclip.svg")
     val File @Composable get() = svgPainter("lucide/file.svg")
     val Clock @Composable get() = svgPainter("lucide/clock.svg")
+    val RotateCcw @Composable get() = svgPainter("lucide/rotate-ccw.svg")
+    val ArrowRightLeft @Composable get() = svgPainter("lucide/arrow-right-left.svg")
+    val Mail @Composable get() = svgPainter("lucide/mail.svg")
+    val MessageCircleQuestion @Composable get() = svgPainter("lucide/message-circle-question.svg")
+    val Square @Composable get() = svgPainter("lucide/square.svg")
     val Maximize @Composable get() = svgPainter("lucide/maximize.svg")
 }

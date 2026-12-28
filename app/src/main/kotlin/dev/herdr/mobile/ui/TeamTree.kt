@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.herdr.mobile.session.AgentItem
+import dev.herdr.mobile.session.IDLE_SECTION
 import dev.herdr.mobile.session.Prefs
 import dev.herdr.mobile.session.Session
 import dev.herdr.mobile.session.Terminal
@@ -97,8 +98,8 @@ class TeamActions(
     val onOpen: (Terminal) -> Unit,
     /** The Ask pill: the question an agent waits on. */
     val onAsk: (Terminal) -> Unit = onOpen,
-    /** A row's long press or right click, before its `menu` shows. */
-    val onLongPress: (Terminal) -> Unit = {},
+    /** A row's long press or right click: true when that's dealt with, else its `menu` shows. */
+    val onLongPress: (Terminal) -> Boolean = { false },
     val onPin: (Terminal) -> Unit,
     /** An agent's helpers: folded away, or shown. */
     val onFold: (Terminal, folded: Boolean) -> Unit,
@@ -124,7 +125,7 @@ fun TeamTree(
     val now = rememberNow()
     val items = remember(session, prefs.agentSort, prefs.helperFolds, prefs.sectionFolds, rail) {
         // The rail has no room for sections, so none is folded there.
-        if (rail) session.agentItems(prefs.agentSort, prefs.helperFolds, emptyMap()).filterIsInstance<AgentItem.Agent>()
+        if (rail) session.agentItems(prefs.agentSort, prefs.helperFolds, mapOf(IDLE_SECTION to false)).filterIsInstance<AgentItem.Agent>()
         else session.agentItems(prefs.agentSort, prefs.helperFolds, prefs.sectionFolds)
     }
     // By row, not terminal: a pinned helper has two.
@@ -137,10 +138,7 @@ fun TeamTree(
                 return@items
             }
             val t = if (item is AgentItem.Agent) item.lead.terminal else (item as AgentItem.Helper).terminal
-            val press = {
-                menuAt = item.key
-                actions.onLongPress(t)
-            }
+            val press = { if (!actions.onLongPress(t)) menuAt = item.key }
             Box {
                 when (item) {
                     is AgentItem.Agent -> {
@@ -385,7 +383,7 @@ private fun Words(text: String, style: TextStyle, color: Color, modifier: Modifi
 
 /** Every pill on a first line has the same height and corners. */
 @Composable
-private fun Pill(text: String, color: Color, modifier: Modifier = Modifier, max: Dp = Dp.Unspecified, weight: FontWeight = FontWeight.Medium) {
+internal fun Pill(text: String, color: Color, modifier: Modifier = Modifier, max: Dp = Dp.Unspecified, weight: FontWeight = FontWeight.Medium) {
     Text(
         text,
         modifier.widthIn(max = max).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)
