@@ -45,7 +45,8 @@ data class ThemeFile(
     val colors: Map<String, String> = emptyMap(),
 )
 
-private val DARK_STATUS = listOf(0xe5c07b, 0xf0705f, 0x76a8ff)
+// working, blocked, done. Working is the sleeping peon's green, on every theme.
+private val DARK_STATUS = listOf(0x53c63b, 0xf0705f, 0x76a8ff)
 
 val PRESETS: Map<String, Palette> = linkedMapOf(
     "graphite" to Palette(
@@ -84,7 +85,8 @@ val PRESETS: Map<String, Palette> = linkedMapOf(
         foreground = 0x25272c,
         selection = 0xcfdcf5,
         cursor = 0x25272c,
-        status = listOf(0x9a6700, 0xc93c2c, 0x2f6fe4),
+        // The peon's green, dark enough to read as text on the chrome and a selected row.
+        status = listOf(0x147308, 0xc93c2c, 0x2f6fe4),
         ansi = listOf(
             0x25272c, 0xc62a2a, 0x1a7f37, 0x8f5d00, 0x1f62d0, 0x7a45c8, 0x0f6f74, 0x5f6068, 0x7b7e87,
             0xd1242f, 0x1f883d, 0x9a6700, 0x0969da, 0x8250df, 0x1b7c83, 0x111214,

@@ -1,8 +1,10 @@
 package herdr.core
 
+import kotlin.math.pow
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 class ThemeTest {
     @Test
@@ -41,6 +43,53 @@ class ThemeTest {
         assertEquals("#fafaf9", t.hex("canvas"))
         assertEquals("#f1f1ee", t.hex("chrome"))
         assertEquals("#f6f6f6", t.hex("raised"))
+    }
+
+    // Working is green, blocked red, done blue, idle gray: on every theme.
+    @Test
+    fun everyPresetHasItsStatusColors() {
+        val dark = listOf("#53c63b", "#f0705f", "#76a8ff")
+        val expected = mapOf(
+            "graphite" to dark + "#696a6d",
+            "ink" to dark + "#65696f",
+            "moss" to dark + "#676c6a",
+            "paper" to listOf("#147308", "#c93c2c", "#2f6fe4", "#a8a8aa"),
+            "kanagawa" to listOf("#53c63b", "#e46876", "#7e9cd8", "#727169"),
+        )
+        val names = listOf("working", "blocked", "done", "idle")
+        assertEquals(expected, PRESETS.mapValues { (_, p) -> resolve(p).let { t -> names.map(t::hex) } })
+    }
+
+    // WCAG AA for text: the "Working" heading on the chrome, its pills on raised.
+    @Test
+    fun workingReadsAsTextOnEveryPreset() {
+        for ((name, p) in PRESETS) {
+            val t = resolve(p)
+            for (on in listOf("background", "canvas", "chrome", "popover", "raised")) {
+                val ratio = contrast(t["working"], t[on])
+                assertTrue(ratio >= 4.5, "$name: working on $on is $ratio")
+            }
+            val row = contrast(t["working"], over(t["selected"], t["chrome"]))
+            assertTrue(row >= 4.5, "$name: working on a selected row is $row")
+        }
+    }
+
+    private fun channel(c: Long, shift: Int) = ((c shr shift) and 0xff) / 255.0
+
+    /** `top`, as translucent as it is, over an opaque color. */
+    private fun over(top: Long, under: Long): Long = listOf(16, 8, 0).fold(0xff000000L) { acc, s ->
+        val a = channel(top, 24)
+        acc or (((channel(top, s) * a + channel(under, s) * (1 - a)) * 255).toLong() shl s)
+    }
+
+    private fun luminance(c: Long): Double {
+        fun linear(s: Int) = channel(c, s).let { if (it <= 0.04045) it / 12.92 else ((it + 0.055) / 1.055).pow(2.4) }
+        return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+    }
+
+    private fun contrast(a: Long, b: Long): Double {
+        val (dark, light) = listOf(luminance(a), luminance(b)).sorted()
+        return (light + 0.05) / (dark + 0.05)
     }
 
     @Test
