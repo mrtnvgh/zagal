@@ -1,0 +1,3 @@
+- Animated sleeping peon for leads waiting on subagents and bolder green working spinner
+- Kanagawa status colors aligned with desktop (green working, blue done check, gray idle ring)
+- Background task (bg) and queued reply (reply) badges and states across agent rows, action sheet, and notifications

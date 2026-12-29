@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.mrtnvgh.zagal"
         minSdk = 29
         targetSdk = 37
-        versionCode = 8
-        versionName = "1.5.0"
+        versionCode = 9
+        versionName = "1.5.1"
         // The terminal's libghostty-vt is only built for these.
         ndk {
             abiFilters += setOf("arm64-v8a", "x86_64")
