@@ -1,0 +1,4 @@
+- Fix 3-5 second scroll storm when opening/closing the keyboard, rotating, split-screening, or pinching
+- Defer local and remote terminal resizes until keyboard animations and pinches settle (one clean resize instead of one per frame)
+- Avoid double-resize on Tap to type and tab switches, and buffer early keystrokes during takeover
+- Stabilize Observe mode font fitting so it never oscillates across screen sizes
