@@ -119,7 +119,7 @@ class Watch {
             val helper = node?.nested == true || t.facts?.role != null
             val word = when {
                 question != null -> AgentState.Blocked
-                helper -> helperWord(t)
+                helper -> helperWord(t, node)
                 else -> leadWord(t, node, byAddress)
             }
             val before = last.put(uid, Last(word, t.attention, question?.question))
@@ -186,17 +186,17 @@ class Watch {
     }
 
     /** Only a dialog of its own is for you: its failures and finishes are its lead's. */
-    private fun helperWord(t: Terminal): AgentState? = when {
+    private fun helperWord(t: Terminal, node: TeamNode?): AgentState? = when {
         t.alert?.kind == AgentAlert.Kind.Dialog -> AgentState.Blocked
         t.attention == null -> null
-        t.attention == Attention.Working -> AgentState.Working
+        t.attention == Attention.Working || node?.own == Attention.Working -> AgentState.Working
         else -> AgentState.Idle
     }
 
     private fun leadWord(t: Terminal, node: TeamNode?, all: Map<String, Terminal>): AgentState? = when {
         t.attention == null -> null
         t.attention == Attention.Blocked -> AgentState.Blocked
-        t.attention == Attention.Working || node != null && teamWorks(node, all) -> AgentState.Working
+        t.attention == Attention.Working || node != null && (node.own == Attention.Working || teamWorks(node, all)) -> AgentState.Working
         else -> AgentState.Idle
     }
 

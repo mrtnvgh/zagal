@@ -12,12 +12,20 @@ class TeamTest {
         session: String? = null,
         lead: String? = null,
         role: String? = null,
+        move: String? = null,
         arriving: Boolean = false,
+        parked: Boolean = false,
         question: String? = null,
+        turn: Long = 0,
+        due: Long? = null,
+        background: Boolean = false,
+        answer: Boolean = false,
+        held: Boolean = false,
     ) = AgentFacts(
-        harness = "claude", role = role, session = session, lead = lead, pid = null, startedMs = null, turn = 0,
+        harness = "claude", role = role, session = session, lead = lead, pid = null, startedMs = null, turn = turn,
         model = ModelInfo("", null), context = null, cost = null, task = null, cwd = null, harnesses = emptyList(),
-        move = null, arriving = arriving, stopped = false, parked = false, question = question,
+        move = move, arriving = arriving, stopped = false, parked = parked, question = question,
+        due = due, background = background, answer = answer, held = held,
     )
 
     private fun member(
@@ -33,7 +41,8 @@ class TeamTest {
         },
         agent: Boolean = state != null,
         offline: Boolean = false,
-    ) = TeamMember(address, parent, facts, state, attention, agent, placed = true, offline = offline, pinned = false, since = null)
+        failed: Boolean = false,
+    ) = TeamMember(address, parent, facts, state, attention, agent, placed = true, offline = offline, pinned = false, since = null, failed = failed)
 
     private fun Team.at(address: String) = byAddress.getValue(address)
 
@@ -197,5 +206,94 @@ class TeamTest {
         assertNull(other("/Users/me", listOf("/home/dev", null)))
         assertEquals("b", other("/home/dev/a/b", listOf("/home/dev/zagal"), null), "home holds everything: only the last name")
         assertNull(other("/x/api/y", listOf("/home/dev"), "api"), "the space's name")
+    }
+
+    @Test
+    fun backgroundTasksAndQueuedRepliesKeepHelpersAndLeadsWorking() {
+        // Background helper spins with bg badge; lead waits.
+        val bg = teamOf(listOf(
+            member("t1", Attention.Done, facts = facts("s1")),
+            member("t2", Attention.Done, parent = "t1", facts = facts("h1", lead = "s1", role = "general", background = true)),
+        ))
+        assertTrue(bg.at("t2").background)
+        assertFalse(bg.at("t2").reporting)
+        assertEquals(Attention.Working, bg.at("t2").own)
+        assertEquals(AgentAlert("bg", "Waiting on background task", AgentAlert.Kind.Background), alertFor(null, bg.at("t2")))
+        assertEquals(Attention.Working, bg.at("t1").state)
+        assertTrue(bg.at("t1").waiting)
+        assertEquals(1, bg.at("t1").active)
+
+        // Actively working helper does not show a bg badge.
+        val busyBg = teamOf(listOf(
+            member("t2", Attention.Working, facts = facts("h1", role = "general", background = true)),
+        )).at("t2")
+        assertFalse(busyBg.background)
+        assertNull(alertFor(null, busyBg))
+
+        // Queued answer or held reply spins with reply badge; lead waits.
+        for (f in listOf(
+            facts("h1", lead = "s1", role = "general", answer = true),
+            facts("h1", lead = "s1", role = "general", held = true),
+        )) {
+            val rep = teamOf(listOf(
+                member("t1", Attention.Idle, facts = facts("s1")),
+                member("t2", Attention.Done, parent = "t1", facts = f),
+            ))
+            assertTrue(rep.at("t2").reporting)
+            assertEquals(Attention.Working, rep.at("t2").own)
+            assertEquals(AgentAlert("reply", "Final reply queued for its parent", AgentAlert.Kind.Reply), alertFor(null, rep.at("t2")))
+            assertTrue(rep.at("t1").waiting)
+            assertEquals(1, rep.at("t1").active)
+        }
+
+        // Background takes priority over held reply.
+        val both = teamOf(listOf(
+            member("t2", Attention.Idle, facts = facts("h1", role = "general", background = true, held = true)),
+        )).at("t2")
+        assertTrue(both.background && !both.reporting)
+        assertEquals(AgentAlert.Kind.Background, alertFor(null, both)?.kind)
+
+        // Helper lead with working grandchild waits (peon) instead of reporting.
+        val nested = teamOf(listOf(
+            member("t1", Attention.Idle, facts = facts("s1")),
+            member("t2", Attention.Idle, parent = "t1", facts = facts("h1", lead = "s1", role = "general", held = true)),
+            member("t3", Attention.Working, parent = "t2", facts = facts("h2", lead = "h1", role = "general")),
+        ))
+        assertFalse(nested.at("t2").reporting)
+        assertTrue(nested.at("t2").waiting)
+        assertTrue(nested.at("t1").waiting)
+
+        // Failure, dialog, parked, or main suppress bg/reply.
+        val failedBg = teamOf(listOf(
+            member("t1", Attention.Idle, facts = facts("s1")),
+            member("t2", Attention.Done, parent = "t1", facts = facts("h1", lead = "s1", role = "general", background = true), failed = true),
+        ))
+        assertFalse(failedBg.at("t2").background)
+        assertEquals(Attention.Done, failedBg.at("t2").own)
+        assertFalse(failedBg.at("t1").waiting)
+        val failAlert = AgentAlert("quota", "Quota exhausted", AgentAlert.Kind.Failure)
+        assertEquals(failAlert, alertFor(failAlert, failedBg.at("t2")))
+
+        val parked = teamOf(listOf(
+            member("t1", Attention.Idle, facts = facts("s1")),
+            member("t2", Attention.Idle, parent = "t1", facts = facts("h1", lead = "s1", role = "general", parked = true, answer = true)),
+        ))
+        assertFalse(parked.at("t2").reporting)
+        assertFalse(parked.at("t1").waiting)
+
+        val mainAnswer = teamOf(listOf(
+            member("t1", Attention.Idle, facts = facts("s1", answer = true)),
+        )).at("t1")
+        assertFalse(mainAnswer.reporting)
+
+        // Due and moving keep a settled agent working.
+        val due = teamOf(listOf(member("t1", Attention.Idle, facts = facts("s1", turn = 2, due = 2)))).at("t1")
+        assertEquals(Attention.Working, due.own)
+        val pastDue = teamOf(listOf(member("t1", Attention.Idle, facts = facts("s1", turn = 3, due = 2)))).at("t1")
+        assertEquals(Attention.Idle, pastDue.own)
+        val moving = teamOf(listOf(member("t1", Attention.Idle, facts = facts("s1", move = "beta")))).at("t1")
+        assertEquals(Attention.Working, moving.own)
+        val moveAlert = AgentAlert("→ beta", "Moving to @beta…", AgentAlert.Kind.Moving)
+        assertEquals(moveAlert, alertFor(moveAlert, moving))
     }
 }

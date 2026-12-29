@@ -23,6 +23,8 @@ data class TeamMember(
     val offline: Boolean,
     val pinned: Boolean,
     val since: Long?,
+    /** Its last turn failed (`StopFailure` or error status). */
+    val failed: Boolean = false,
 )
 
 /** A terminal as a team member; across hosts, with its `address` and `parent` made unique. */
@@ -42,6 +44,7 @@ fun memberOf(
     offline = offline,
     pinned = t.pinned,
     since = t.statusMs,
+    failed = t.alert?.kind == AgentAlert.Kind.Failure,
 )
 
 data class TeamNode(
@@ -53,14 +56,26 @@ data class TeamNode(
     val own: Attention?,
     /** With its helpers': what its row shows. */
     val state: Attention?,
-    /** Finished itself, its helpers still work (`zzz`). */
+    /** Finished itself, its helpers still work (sleeping peon). */
     val waiting: Boolean,
     /** A helper needs you: its helpers can't be folded away. */
     val forced: Boolean,
     /** Everything below it, and how many of those work. */
     val count: Int,
     val active: Int,
+    /** Settled itself, waiting on background tasks (`agents.background`). */
+    val background: Boolean = false,
+    /** Settled helper waiting to deliver its final reply (`agents.answer` or `agents.held`). */
+    val reporting: Boolean = false,
 )
+
+/** The terminal's own alert, or its `bg`/`reply` badge from the team tree. */
+fun alertFor(alert: AgentAlert?, node: TeamNode?): AgentAlert? = when {
+    alert != null -> alert
+    node?.background == true -> AgentAlert("bg", "Waiting on background task", AgentAlert.Kind.Background)
+    node?.reporting == true -> AgentAlert("reply", "Final reply queued for its parent", AgentAlert.Kind.Reply)
+    else -> null
+}
 
 data class Team(
     /** Who works for nobody here, in the members' order. */
@@ -116,11 +131,26 @@ fun teamOf(members: List<TeamMember>): Team {
     fun visit(m: TeamMember, nested: Boolean): TeamNode {
         val below = children[m.address].orEmpty().map { it to visit(it, nested || m.agent) }
         val online = below.filter { (child, _) -> !child.offline }.map { it.second }
-        val own = ownAttention(m)
+        val base = ownAttention(m)
+        val blocked = base == Attention.Blocked
+        val settled = base == Attention.Idle || base == Attention.Done
+        val f = m.facts
+        val due = f?.isDue == true
+        val moving = f?.move != null || f?.arriving == true
+        val background = !blocked && !m.failed && settled && f?.background == true
+        val working = online.any { it.state == Attention.Working }
+        // The final reply waits in the outbox (`answer`) or until background work ends (`held`).
+        val reporting = !blocked && !m.failed && settled && !working && !background &&
+            (m.address in parents || f?.role != null) && f?.parked != true && (f?.answer == true || f?.held == true)
+        val own = when {
+            blocked -> Attention.Blocked
+            moving || (settled && !m.failed && (due || background || reporting)) -> Attention.Working
+            else -> base
+        }
         val forced = online.any { it.state == Attention.Blocked }
         val state = when {
             own == Attention.Blocked || forced -> Attention.Blocked
-            online.any { it.state == Attention.Working } -> Attention.Working
+            working -> Attention.Working
             else -> own
         }
         return TeamNode(
@@ -133,6 +163,8 @@ fun teamOf(members: List<TeamMember>): Team {
             forced = forced,
             count = below.sumOf { (_, n) -> 1 + n.count },
             active = online.sumOf { (if (it.own == Attention.Working) 1 else 0) + it.active },
+            background = background,
+            reporting = reporting,
         ).also { nodes[m.address] = it }
     }
     val roots = all.values.filter { it.address !in parents }.map { visit(it, false) }

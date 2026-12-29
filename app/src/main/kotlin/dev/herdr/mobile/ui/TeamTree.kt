@@ -71,6 +71,7 @@ import herdr.core.AgentAlert
 import herdr.core.Attention
 import herdr.core.ContextUse
 import herdr.core.TeamNode
+import herdr.core.alertFor
 
 /** Levels that get their own indent; deeper ones stay at the last, tagged (`L5`). */
 private const val LEVELS = 4
@@ -214,7 +215,7 @@ private fun HelperRow(item: AgentItem.Helper, on: Boolean, now: Long, m: Metrics
     val t = item.terminal
     val node = item.node
     val scheme = MaterialTheme.colorScheme
-    val quiet = (node.state == Attention.Idle || node.state == Attention.Done) && t.alert == null && !on
+    val quiet = (node.state == Attention.Idle || node.state == Attention.Done) && alertFor(t.alert, node) == null && !on
     // Where its first line's middle is: its elbow meets it there.
     var elbow by remember { mutableFloatStateOf(0f) }
     val rule = scheme.outlineVariant
@@ -290,7 +291,7 @@ private fun RailAgent(item: AgentItem.Agent, on: Boolean, actions: TeamActions, 
     val t = item.lead.terminal
     val click = Modifier.combinedClickable(onClickLabel = "Open terminal") { actions.onOpen(t) }.rowMenu("Agent menu", onMenu = onPress)
         .semantics { contentDescription = listOfNotNull(item.title, item.detail).joinToString(" · ") }
-    RailRow(on, click, mark = { TeamMark(item.lead.state, item.lead.node.waiting, helper = false, alert = t.alert) }) {
+    RailRow(on, click, mark = { TeamMark(item.lead.state, item.lead.node.waiting, helper = item.lead.node.nested, alert = alertFor(t.alert, item.lead.node)) }) {
         ProgramIcon(t.program, 16.dp)
     }
 }
@@ -306,13 +307,14 @@ private fun Line(modifier: Modifier = Modifier, content: @Composable RowScope.()
 /** The right end of a first line: fixed widths, so its columns line up down the list. */
 @Composable
 private fun RowScope.Strip(t: Terminal, node: TeamNode, now: Long, m: Metrics, actions: TeamActions, helper: Boolean, hovered: Boolean) {
-    t.alert?.let { alert ->
+    val alert = alertFor(t.alert, node)
+    alert?.let { a ->
         if (t.facts?.question != null) {
             Box(
                 Modifier.reach(m.touch).clickable(role = Role.Button, onClickLabel = "Answer the question") { actions.onAsk(t) }.testTag("ask"),
                 contentAlignment = Alignment.Center,
-            ) { Pill("Ask", tone(alert), weight = FontWeight.SemiBold) }
-        } else Pill(alert.label, tone(alert), Modifier.semantics { contentDescription = alert.text }, max = m.alert)
+            ) { Pill("Ask", tone(a), weight = FontWeight.SemiBold) }
+        } else Pill(a.label, tone(a), Modifier.semantics { contentDescription = a.text }, max = m.alert)
     }
     t.facts?.context?.let { ContextBadge(it) }
     // The desktop's pin button takes the age's place under a mouse.
@@ -329,7 +331,7 @@ private fun RowScope.Strip(t: Terminal, node: TeamNode, now: Long, m: Metrics, a
             softWrap = false,
         )
     }
-    Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) { TeamMark(node.state, node.waiting, helper, t.alert) }
+    Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) { TeamMark(node.state, node.waiting, helper, alert) }
 }
 
 /** How many work for it; a tap folds them away, or shows them. Not while one of them needs you. */

@@ -58,6 +58,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.herdr.mobile.session.AppEndedMain
 import dev.herdr.mobile.session.duration
 import herdr.core.AgentAlert
+import herdr.core.alertFor
 import herdr.core.PendingMessage
 import herdr.core.programNamed
 
@@ -109,14 +110,15 @@ private fun Agent(s: TeamSheet) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val alert = t.alert
+            val alert = alertFor(t.alert, s.node)
             if (alert != null && !s.gone) Text(alert.text, style = MaterialTheme.typography.bodySmall, color = tone(alert), maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        val attention = t.attention
+        val alert = alertFor(t.alert, s.node)
+        val attention = s.node?.own ?: t.attention
         when {
             s.gone -> Pill("Ended", herdr.dim)
             t.offline -> Pill("Offline", herdr.dim)
-            t.alert != null && t.alert.kind != AgentAlert.Kind.Failure -> Pill(t.alert.label, tone(t.alert), max = 96.dp)
+            alert != null && alert.kind != AgentAlert.Kind.Failure -> Pill(alert.label, tone(alert), max = 96.dp)
             attention != null -> Pill(SECTION.getValue(attention), tone(attention))
         }
     }

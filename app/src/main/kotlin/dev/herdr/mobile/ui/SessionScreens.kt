@@ -260,9 +260,9 @@ private fun SlimRow(on: Boolean, click: Modifier, height: Dp = 36.dp, content: @
  */
 @Composable
 internal fun RailRow(on: Boolean, click: Modifier, height: Dp = 36.dp, mark: @Composable () -> Unit = {}, icon: @Composable () -> Unit) =
-    SidebarRow(on, click, height, Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally), inset = 0.dp) {
+    SidebarRow(on, click, height, Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally), inset = 0.dp) {
         Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { icon() }
-        Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) { mark() }
+        Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) { mark() }
     }
 
 @Composable

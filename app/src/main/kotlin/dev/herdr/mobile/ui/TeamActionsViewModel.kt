@@ -151,6 +151,7 @@ data class TeamSheet(
     val controls: TeamControls = TeamControls(),
     val panel: TeamPanel? = null,
     val work: TeamWork? = null,
+    val node: TeamNode? = null,
 ) {
     /** One thing at a time. */
     val busy: Boolean get() = work?.running == true
@@ -245,6 +246,7 @@ class TeamActionsViewModel(
                 if (s.gone) TeamControls() else controlsOf(s.terminal, node, s.api),
                 s.panel,
                 works[s.terminal.uid],
+                node,
             )
         }
     }

@@ -24,17 +24,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -66,14 +73,15 @@ fun tone(a: Attention): Color = when (a) {
 }
 
 /**
- * How an agent's attention looks, as in the desktop's agents list: a spinner
- * while working, "Needs you" when blocked, a dot when done, a ring when idle.
+ * How an agent's attention looks, as in the desktop's agents list: a green
+ * spinner while working, "Needs you" when blocked, a blue check when done, a
+ * gray ring when idle.
  */
 @Composable
 fun StatusMark(attention: Attention?, compact: Boolean = false) {
     val label = Modifier.semantics { attention?.let { contentDescription = SECTION.getValue(it) } }
     when (attention) {
-        Attention.Working -> Spinner(label.size(14.dp))
+        Attention.Working -> Spinner(label.size(15.dp))
         Attention.Blocked -> Box(
             label.clip(RoundedCornerShape(if (compact) 4.dp else 6.dp))
                 .background(herdr.blocked.copy(alpha = 0.15f))
@@ -82,35 +90,138 @@ fun StatusMark(attention: Attention?, compact: Boolean = false) {
         ) {
             Text(if (compact) "!" else "Needs you", color = herdr.blocked, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
-        Attention.Done -> Box(label.padding(horizontal = 3.dp).size(8.dp).clip(CircleShape).background(herdr.done))
+        Attention.Done -> Icon(Lucide.Check, null, label.size(14.dp), tint = herdr.done)
         Attention.Idle -> Box(label.padding(horizontal = 3.dp).size(8.dp).border(1.5.dp, herdr.idle, CircleShape))
         null -> Box(Modifier.padding(horizontal = 3.dp).size(8.dp))
     }
 }
 
-/** Finished itself, its helpers still work: "zzz", as the desktop's agents list. */
-@Composable
-fun WaitingMark() {
-    Text(
-        "zzz",
-        Modifier.semantics { contentDescription = "Waiting on helpers" },
-        color = herdr.accent,
-        fontSize = 10.sp,
-        lineHeight = 14.sp,
-        fontWeight = FontWeight.Bold,
-        maxLines = 1,
-    )
+private const val SLEEP_FRAMES = 10
+private const val SLEEP_MS = 180L
+
+private val PEON_SHADOW = Color(0xB30B0B10)
+private val PEON_BOOTS = Color(0xFF5C3A21)
+private val PEON_BOOTS_OUTLINE = Color(0xFF3B2312)
+private val PEON_LEGS = Color(0xFF46A832)
+private val PEON_VEST = Color(0xFF7D3B26)
+private val PEON_VEST_OUTLINE = Color(0xFF4D2114)
+private val PEON_SKIN = Color(0xFF53C63B)
+private val PEON_HEAD_OUTLINE = Color(0xFF2D7A1E)
+private val PEON_EYE = Color(0xFF183D11)
+private val PEON_TUSK = Color(0xFFF0ECD8)
+private val PEON_HANDLE = Color(0xFF8C6239)
+private val PEON_BLADE = Color(0xFFA8B0BC)
+private val PEON_BLADE_OUTLINE = Color(0xFF5E6570)
+private val PEON_Z_FILL = Color(0xFF57FF47)
+private val PEON_Z_OUTLINE = Color(0xFFC8FF3E)
+
+private class PeonPaths {
+    val boots = Path().apply {
+        moveTo(13.5f, 17.6f)
+        lineTo(18.5f, 17.4f)
+        lineTo(19.5f, 15.8f)
+        lineTo(18.4f, 15.2f)
+        lineTo(17.3f, 16.4f)
+        lineTo(13.5f, 16.4f)
+        close()
+    }
+    val ear = Path().apply {
+        moveTo(3.8f, 14.9f)
+        lineTo(2.5f, 14.1f)
+        lineTo(4.6f, 14.6f)
+        close()
+    }
+    val eye = Path().apply {
+        moveTo(4f, 15.9f)
+        quadraticTo(4.9f, 16.9f, 5.8f, 15.9f)
+    }
+    val blade = Path().apply {
+        moveTo(10.4f, 13.8f)
+        cubicTo(11.8f, 13.5f, 12.6f, 14.4f, 12f, 15.8f)
+        lineTo(10.2f, 15f)
+        close()
+    }
+    val z = Path().apply {
+        moveTo(0.8f, 0.8f)
+        lineTo(9.2f, 0.8f)
+        lineTo(9.2f, 3.1f)
+        lineTo(4.2f, 7.1f)
+        lineTo(9.2f, 7.1f)
+        lineTo(9.2f, 9.2f)
+        lineTo(0.8f, 9.2f)
+        lineTo(0.8f, 6.9f)
+        lineTo(5.8f, 2.9f)
+        lineTo(0.8f, 2.9f)
+        close()
+    }
 }
 
-/** What an alert's pill and mark are drawn in: moving is only news, the rest needs you. */
+private fun DrawScope.drawRisingZ(zPath: Path, p: Float, baseX: Float) {
+    val opacity = when {
+        p < 0.15f -> p / 0.15f
+        p > 0.72f -> (1f - p) / 0.28f
+        else -> 1f
+    }
+    if (opacity <= 0.02f) return
+    val zSize = 4.4f + 3.2f * p
+    val x = baseX + (if (p > 0.5f) 0.7f else -0.3f) * (p - 0.5f) - zSize / 2f
+    val y = 12.2f - 9.4f * p - zSize / 2f
+    translate(x, y) {
+        scale(scale = zSize / 10f, pivot = Offset.Zero) {
+            drawPath(zPath, PEON_Z_FILL.copy(alpha = 0.14f * opacity), style = Stroke(3.6f, join = StrokeJoin.Round))
+            drawPath(zPath, PEON_Z_FILL.copy(alpha = 0.24f * opacity), style = Stroke(2.2f, join = StrokeJoin.Round))
+            drawPath(zPath, PEON_Z_FILL.copy(alpha = opacity))
+            drawPath(zPath, PEON_Z_OUTLINE.copy(alpha = opacity), style = Stroke(0.9f, join = StrokeJoin.Round))
+        }
+    }
+}
+
+/** Finished itself, its helpers still work: the desktop's sleeping Lazy Peon with rising Z's. */
 @Composable
-fun tone(alert: AgentAlert): Color = if (alert.kind == AgentAlert.Kind.Moving) herdr.working else herdr.blocked
+fun WaitingMark() {
+    val paths = remember { PeonPaths() }
+    var frame by remember { mutableIntStateOf(((System.currentTimeMillis() / SLEEP_MS) % SLEEP_FRAMES).toInt()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(SLEEP_MS)
+            frame = (frame + 1) % SLEEP_FRAMES
+        }
+    }
+    Canvas(Modifier.size(22.dp).semantics { contentDescription = "Waiting on helpers" }) {
+        scale(scale = size.minDimension / 22f, pivot = Offset.Zero) {
+            drawOval(PEON_SHADOW, topLeft = Offset(2.2f, 18.3f), size = Size(17.6f, 2.6f))
+            drawPath(paths.boots, PEON_BOOTS)
+            drawPath(paths.boots, PEON_BOOTS_OUTLINE, style = Stroke(0.4f, join = StrokeJoin.Round))
+            drawRoundRect(PEON_LEGS, topLeft = Offset(11.4f, 16.1f), size = Size(4.4f, 2.6f), cornerRadius = CornerRadius(1.1f))
+            drawRoundRect(PEON_VEST, topLeft = Offset(7.4f, 15.3f), size = Size(5.2f, 3.6f), cornerRadius = CornerRadius(1.2f))
+            drawRoundRect(PEON_VEST_OUTLINE, topLeft = Offset(7.4f, 15.3f), size = Size(5.2f, 3.6f), cornerRadius = CornerRadius(1.2f), style = Stroke(0.45f))
+            drawOval(PEON_SKIN, topLeft = Offset(2.2f, 14.5f), size = Size(5.2f, 4.4f))
+            drawOval(PEON_HEAD_OUTLINE, topLeft = Offset(2.2f, 14.5f), size = Size(5.2f, 4.4f), style = Stroke(0.45f))
+            drawPath(paths.ear, PEON_SKIN)
+            drawPath(paths.eye, PEON_EYE, style = Stroke(0.65f, cap = StrokeCap.Round))
+            drawLine(PEON_TUSK, Offset(6.1f, 17.5f), Offset(7.1f, 16.1f), strokeWidth = 0.75f, cap = StrokeCap.Round)
+            drawLine(PEON_HANDLE, Offset(7.9f, 18.6f), Offset(11.7f, 14.3f), strokeWidth = 0.9f, cap = StrokeCap.Round)
+            drawPath(paths.blade, PEON_BLADE)
+            drawPath(paths.blade, PEON_BLADE_OUTLINE, style = Stroke(0.4f, join = StrokeJoin.Round))
+
+            val phase = frame / SLEEP_FRAMES.toFloat()
+            drawRisingZ(paths.z, phase, 10.6f)
+            drawRisingZ(paths.z, (phase + 0.5f) % 1f, 11.4f)
+        }
+    }
+}
+
+/** What an alert's pill and mark are drawn in: progress states are green, the rest needs you. */
+@Composable
+fun tone(alert: AgentAlert): Color = when (alert.kind) {
+    AgentAlert.Kind.Moving, AgentAlert.Kind.Background, AgentAlert.Kind.Reply -> herdr.working
+    else -> herdr.blocked
+}
 
 /**
  * An agent's mark in its team (herdr-agents-sidebar `mark`): needs you first,
- * then waiting on its helpers, then its own. A helper that settled gets a
- * check, or a dot in its alert's color if it has one: it's done working for
- * its lead, not waiting for you to look.
+ * then waiting on its helpers (sleeping peon), then its own. A settled helper
+ * with an alert gets a dot in its alert's color.
  */
 @Composable
 fun TeamMark(state: Attention?, waiting: Boolean, helper: Boolean, alert: AgentAlert?) {
@@ -122,15 +233,13 @@ fun TeamMark(state: Attention?, waiting: Boolean, helper: Boolean, alert: AgentA
             Modifier.padding(horizontal = 3.dp).size(8.dp).clip(CircleShape).background(tone(alert))
                 .semantics { contentDescription = alert.text },
         )
-        settled -> Icon(Lucide.Check, "Finished", Modifier.size(14.dp), tint = herdr.done)
         else -> StatusMark(state, compact = true)
     }
 }
 
 /**
- * A quarter arc on its track, turning in steps. Material's spinner redraws
- * every frame, 60 a second, for a 14dp mark: a fifth of a core per screen.
- * This one draws its arc once and only rotates it, 15 times a second.
+ * A bold 135-degree arc on its track, matching the desktop's spinner.svg and
+ * turning in steps so it redraws 15 times a second instead of 60.
  */
 @Composable
 private fun Spinner(modifier: Modifier) {
@@ -138,16 +247,16 @@ private fun Spinner(modifier: Modifier) {
     LaunchedEffect(Unit) {
         while (true) {
             delay(1000L / 15)
-            turn = (turn + 24f) % 360f
+            turn = (turn + 28f) % 360f
         }
     }
     val color = herdr.working
     Canvas(modifier.graphicsLayer { rotationZ = turn }) {
-        val stroke = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
+        val stroke = Stroke(2.6.dp.toPx(), cap = StrokeCap.Round)
         val inset = stroke.width / 2
         val arc = Size(size.width - stroke.width, size.height - stroke.width)
-        drawArc(color.copy(alpha = 0.24f), 0f, 360f, false, Offset(inset, inset), arc, style = stroke)
-        drawArc(color, -90f, 90f, false, Offset(inset, inset), arc, style = stroke)
+        drawArc(color.copy(alpha = 0.22f), 0f, 360f, false, Offset(inset, inset), arc, style = stroke)
+        drawArc(color, -90f, 135f, false, Offset(inset, inset), arc, style = stroke)
     }
 }
 
@@ -182,7 +291,7 @@ fun ConnectionBadge(host: String, connection: Connection, end: Dp = 16.dp) {
     val dot = when (connection) {
         Connection.Idle -> MaterialTheme.colorScheme.onSurfaceVariant
         Connection.Connected -> herdr.connected
-        Connection.Connecting, Connection.Partial -> herdr.working
+        Connection.Connecting, Connection.Partial -> herdr.ansi[11]
         Connection.Lost -> herdr.blocked
     }
     DotLabel(host, connection.label, dot, end)
@@ -193,7 +302,7 @@ fun ConnectionBadge(host: String, connection: Connection, end: Dp = 16.dp) {
 fun MachineBadge(machine: Machine) {
     val dot = when (machine.state) {
         MachineState.Connected -> herdr.connected
-        MachineState.Connecting -> herdr.working
+        MachineState.Connecting -> herdr.ansi[11]
         MachineState.Asleep -> MaterialTheme.colorScheme.onSurfaceVariant
         MachineState.Lost -> herdr.blocked
     }

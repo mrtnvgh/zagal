@@ -262,4 +262,33 @@ class NotifyTest {
         assertEquals("● Edit src/main.rs\nDo you want to make this edit?\n❯ 1. Yes\n2. No", previewOf(screen))
         assertEquals(null, previewOf("\n───\n  \n"))
     }
+
+    @Test
+    fun aHelperWithBackgroundTaskOrQueuedReplyHoldsItsLeadOpen() {
+        val w = Watch()
+        w.rings(session(lead("working"), helper("working")))
+
+        // Helper settled, but still has a background task: lead stays working, no Done ring.
+        val bgHelper = helper("idle").let { it.copy(facts = it.facts!!.copy(background = true)) }
+        val duringBg = w.tend(session(lead("idle"), bgHelper), nobodyLooking)
+        assertEquals(emptyList<Ring>() to listOf("$host t1"), duringBg.rings to duringBg.working.map { it.address })
+
+        // Background ended and reply is queued in outbox: lead still stays working.
+        val replyHelper = helper("idle").let { it.copy(facts = it.facts!!.copy(answer = true)) }
+        val duringReply = w.tend(session(lead("idle"), replyHelper), nobodyLooking)
+        assertEquals(emptyList<Ring>() to listOf("$host t1"), duringReply.rings to duringReply.working.map { it.address })
+
+        // Reply cleared while lead remained idle: now Done fires, marked unsettled.
+        val done = w.tend(session(lead("idle"), helper("idle")), nobodyLooking).rings.single()
+        assertEquals(Alert.Done, done.alert)
+        assertTrue(done.unsettled)
+    }
+
+    @Test
+    fun aFailedHelperWithBackgroundLabelDoesNotHoldItsLeadBack() {
+        val w = Watch()
+        w.rings(session(lead("working"), helper("working")))
+        val failedBg = helper("idle").failed("Quota exhausted").let { it.copy(facts = it.facts!!.copy(background = true)) }
+        assertEquals(listOf("$host t1" to Alert.Done), w.rings(session(lead("idle"), failedBg)))
+    }
 }

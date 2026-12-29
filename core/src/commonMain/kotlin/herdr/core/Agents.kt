@@ -186,7 +186,7 @@ fun effectiveState(record: TerminalRecord): AgentState? =
 
 /** Why a terminal itself needs attention, regardless of its helpers: [label] on the row, [text] in full. */
 data class AgentAlert(val label: String, val text: String, val kind: Kind) {
-    enum class Kind { Ask, Dialog, Failure, Moving }
+    enum class Kind { Ask, Dialog, Failure, Moving, Background, Reply }
 }
 
 private val REASONS = mapOf(
@@ -242,7 +242,20 @@ data class AgentFacts(
     val parked: Boolean,
     /** The id of the question waiting for you ([pendingQuestion]). */
     val question: String?,
-)
+    /** The turn after which a delivered message's reply is due (`agents.due`). */
+    val due: Long? = null,
+    /** Waiting on background tasks after the turn ended (`agents.background`). */
+    val background: Boolean = false,
+    /** Has a final reply queued in its outbox (`agents.answer`). */
+    val answer: Boolean = false,
+    /** Has a final reply held until background work or helpers end (`agents.held`). */
+    val held: Boolean = false,
+) {
+    /** A message was sent and the next turn hasn't finished yet (`agents.due`). */
+    val isDue: Boolean get() = due != null && turn <= due
+}
+
+private val DIGITS = Regex("""^\d+$""")
 
 /** Null when it has no `agents.*` labels (cleared ones are empty). */
 fun factsOf(record: TerminalRecord): AgentFacts? {
@@ -266,6 +279,10 @@ fun factsOf(record: TerminalRecord): AgentFacts? {
         stopped = record.agents("stopped") == "1",
         parked = record.agents("parked") == "1",
         question = pendingQuestion(record),
+        due = record.raw("due").takeIf(DIGITS::matches)?.toLongOrNull(),
+        background = record.agents("background") != null,
+        answer = record.agents("answer") != null,
+        held = record.agents("held") != null,
     )
 }
 

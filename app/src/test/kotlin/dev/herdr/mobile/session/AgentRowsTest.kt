@@ -147,4 +147,19 @@ class AgentRowsTest {
         assertEquals(setOf("b t1"), s.foldsWith(folds, "a t2", folded = false).keys)
         assertTrue(s.foldsWith(emptyMap(), "a t1", folded = false).isEmpty())
     }
+
+    @Test
+    fun aLeadWithBackgroundOrReportingHelperStaysInWorking() {
+        val bg = session(
+            agent("t1", "idle", seen = true, facts = facts("s1")),
+            agent("t2", "idle", parent = "t1", facts = facts("h1", lead = "s1").copy(background = true)),
+        )
+        assertEquals(listOf("# Working 1", "t1", "  t2"), bg.rows())
+
+        val rep = session(
+            agent("t1", "idle", seen = true, facts = facts("s1")),
+            agent("t2", "idle", parent = "t1", facts = facts("h1", lead = "s1").copy(answer = true)),
+        )
+        assertEquals(listOf("# Working 1", "t1", "  t2"), rep.rows())
+    }
 }

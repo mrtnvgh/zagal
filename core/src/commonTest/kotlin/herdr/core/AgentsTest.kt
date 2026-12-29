@@ -190,6 +190,7 @@ class AgentsTest {
             "harness" to "claude", "role" to "scout", "session" to "s1", "lead" to "s0", "pid" to "42", "started_ms" to "1000",
             "model" to "Opus 4.5 (high)", "ctx" to "50/200", "cost" to "1.25", "task" to "Find\n the bug", "cwd" to "/src",
             "harnesses" to "claude,codex", "move" to "beta", "arriving" to "1", "stopped" to "1", "parked" to "1",
+            "due" to "4", "background" to """["b1"]""", "answer" to "m1", "held" to "1",
             rest = """"turn":4,"cwd":"/home"""",
         ))
         assertEquals(
@@ -197,10 +198,13 @@ class AgentsTest {
                 harness = "claude", role = "scout", session = "s1", lead = "s0", pid = "42", startedMs = 1000, turn = 4,
                 model = ModelInfo("Opus 4.5", "high"), context = ContextUse(50, 200), cost = 1.25, task = "Find the bug",
                 cwd = "/src", harnesses = listOf("claude", "codex"), move = "beta", arriving = true, stopped = true,
-                parked = true, question = null,
+                parked = true, question = null, due = 4, background = true, answer = true, held = true,
             ),
             f,
         )
+        assertTrue(f!!.isDue)
+        assertFalse(factsOf(record("due" to "4", rest = """"turn":5"""))!!.isDue)
+        assertNull(factsOf(record("due" to "nope", "pid" to "1"))!!.due)
         assertEquals("general", factsOf(record("role" to "~"))?.role)
         val main = assertNotNull(factsOf(record("harness" to "pi", "role" to "", rest = """"cwd":"/home"""")))
         assertNull(main.role)

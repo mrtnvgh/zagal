@@ -100,9 +100,9 @@ class ThemeTest {
             "solid" to "#dcd7ba",
             "solid_foreground" to "#16161d",
             "selection" to "#2d4f67",
-            "working" to "#e6c384",
+            "working" to "#53c63b",
             "blocked" to "#e46876",
-            "done" to "#98bb6c",
+            "done" to "#7e9cd8",
             "idle" to "#727169",
             "unknown" to "#727169",
         )

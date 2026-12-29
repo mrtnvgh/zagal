@@ -71,8 +71,8 @@ private fun Watch(vm: LimitsViewModel) = LifecycleStartEffect(vm) {
 
 @Composable
 private fun heat(percent: Double): Color = when (Heat.of(percent)) {
-    Heat.Normal -> herdr.done
-    Heat.Warm -> herdr.ansi[3]
+    Heat.Normal -> herdr.ansi[10]
+    Heat.Warm -> herdr.ansi[11]
     Heat.Hot -> herdr.blocked
 }
 
