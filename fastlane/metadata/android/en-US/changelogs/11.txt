@@ -1,0 +1,2 @@
+- Make Working spinner, section heading, and status pills green across all themes (graphite, ink, moss, paper, Kanagawa, system, and Material You)
+- High-contrast green (#147308, >=4.5:1 WCAG AA) on light themes
