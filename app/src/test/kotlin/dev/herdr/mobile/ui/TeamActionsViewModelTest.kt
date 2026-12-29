@@ -529,4 +529,15 @@ class TeamActionsViewModelTest {
         assertEquals("this core can't terminal.run" to null, vm.resume.value?.let { it.error to it.resuming })
         assertEquals(emptyList(), made + opened)
     }
+
+    @Test
+    fun aDueMainWaitsUntilIdleAndSheetCarriesTeamNode() {
+        val due = main("idle", facts = own.copy(turn = 4, due = 4))
+        val vm = opened(Fake(due))
+        assertEquals("Wait until it's idle", vm.controls.reload.why)
+        assertEquals("Wait until it's idle", vm.controls.move.why)
+
+        val waitingVm = opened(Fake(main("idle"), helper().copy(facts = facts("ht2", lead = "s1").copy(background = true))))
+        assertTrue(waitingVm.now.node?.waiting == true)
+    }
 }

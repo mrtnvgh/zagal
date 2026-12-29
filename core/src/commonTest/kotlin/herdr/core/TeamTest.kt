@@ -295,5 +295,19 @@ class TeamTest {
         assertEquals(Attention.Working, moving.own)
         val moveAlert = AgentAlert("→ beta", "Moving to @beta…", AgentAlert.Kind.Moving)
         assertEquals(moveAlert, alertFor(moveAlert, moving))
+
+        // Moving outranks a plain Error status, but not a dialog or pending question.
+        val movingError = teamOf(listOf(
+            member("t1", Attention.Blocked, state = AgentState.Error, facts = facts("s1", move = "beta")),
+        )).at("t1")
+        assertEquals(Attention.Working, movingError.own)
+        val movingDialog = teamOf(listOf(
+            member("t1", Attention.Blocked, state = AgentState.Blocked, facts = facts("s1", move = "beta")),
+        )).at("t1")
+        assertEquals(Attention.Blocked, movingDialog.own)
+        val movingAsk = teamOf(listOf(
+            member("t1", Attention.Idle, state = AgentState.Idle, facts = facts("s1", move = "beta", question = "q1")),
+        )).at("t1")
+        assertEquals(Attention.Blocked, movingAsk.own)
     }
 }

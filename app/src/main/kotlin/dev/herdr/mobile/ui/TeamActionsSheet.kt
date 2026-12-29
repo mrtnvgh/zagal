@@ -111,14 +111,22 @@ private fun Agent(s: TeamSheet) {
                 overflow = TextOverflow.Ellipsis,
             )
             val alert = alertFor(t.alert, s.node)
-            if (alert != null && !s.gone) Text(alert.text, style = MaterialTheme.typography.bodySmall, color = tone(alert), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val note = when {
+                s.gone -> null
+                alert != null -> alert.text to tone(alert)
+                s.node?.forced == true -> "Helper needs you" to herdr.blocked
+                s.node?.waiting == true -> "Waiting on helpers" to herdr.working
+                else -> null
+            }
+            if (note != null) Text(note.first, style = MaterialTheme.typography.bodySmall, color = note.second, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         val alert = alertFor(t.alert, s.node)
-        val attention = s.node?.own ?: t.attention
+        val attention = s.node?.state ?: t.attention
         when {
             s.gone -> Pill("Ended", herdr.dim)
             t.offline -> Pill("Offline", herdr.dim)
             alert != null && alert.kind != AgentAlert.Kind.Failure -> Pill(alert.label, tone(alert), max = 96.dp)
+            s.node?.waiting == true -> Pill("Waiting", herdr.working)
             attention != null -> Pill(SECTION.getValue(attention), tone(attention))
         }
     }

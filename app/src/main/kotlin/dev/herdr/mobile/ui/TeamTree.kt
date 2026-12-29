@@ -202,7 +202,7 @@ private fun LeadRow(item: AgentItem.Agent, on: Boolean, now: Long, m: Metrics, a
                     second = item.detail?.let { { Words(it, style, herdr.dim, dot = true) } },
                 )
                 if (node.count > 0) Fold(t, node, item.folded, m, actions)
-                Strip(t, node, now, m, actions, helper = false, hovered = hovered)
+                Strip(t, node, now, m, actions, helper = node.nested, hovered = hovered)
             }
             Facts(t)
         }

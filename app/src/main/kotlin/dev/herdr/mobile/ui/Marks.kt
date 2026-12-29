@@ -49,6 +49,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import dev.herdr.mobile.DialogState
 import dev.herdr.mobile.session.Connection
 import dev.herdr.mobile.session.Machine
@@ -73,9 +76,8 @@ fun tone(a: Attention): Color = when (a) {
 }
 
 /**
- * How an agent's attention looks, as in the desktop's agents list: a green
- * spinner while working, "Needs you" when blocked, a blue check when done, a
- * gray ring when idle.
+ * How an agent's attention looks, as in the desktop's agents list: a spinner
+ * while working, "Needs you" when blocked, a check when done, a ring when idle.
  */
 @Composable
 fun StatusMark(attention: Attention?, compact: Boolean = false) {
@@ -114,6 +116,8 @@ private val PEON_BLADE = Color(0xFFA8B0BC)
 private val PEON_BLADE_OUTLINE = Color(0xFF5E6570)
 private val PEON_Z_FILL = Color(0xFF57FF47)
 private val PEON_Z_OUTLINE = Color(0xFFC8FF3E)
+private val PEON_Z_FILL_LIGHT = Color(0xFF2BB81E)
+private val PEON_Z_OUTLINE_LIGHT = Color(0xFF146610)
 
 private class PeonPaths {
     val boots = Path().apply {
@@ -156,7 +160,7 @@ private class PeonPaths {
     }
 }
 
-private fun DrawScope.drawRisingZ(zPath: Path, p: Float, baseX: Float) {
+private fun DrawScope.drawRisingZ(zPath: Path, p: Float, baseX: Float, fill: Color, outline: Color) {
     val opacity = when {
         p < 0.15f -> p / 0.15f
         p > 0.72f -> (1f - p) / 0.28f
@@ -168,10 +172,10 @@ private fun DrawScope.drawRisingZ(zPath: Path, p: Float, baseX: Float) {
     val y = 12.2f - 9.4f * p - zSize / 2f
     translate(x, y) {
         scale(scale = zSize / 10f, pivot = Offset.Zero) {
-            drawPath(zPath, PEON_Z_FILL.copy(alpha = 0.14f * opacity), style = Stroke(3.6f, join = StrokeJoin.Round))
-            drawPath(zPath, PEON_Z_FILL.copy(alpha = 0.24f * opacity), style = Stroke(2.2f, join = StrokeJoin.Round))
-            drawPath(zPath, PEON_Z_FILL.copy(alpha = opacity))
-            drawPath(zPath, PEON_Z_OUTLINE.copy(alpha = opacity), style = Stroke(0.9f, join = StrokeJoin.Round))
+            drawPath(zPath, fill.copy(alpha = 0.14f * opacity), style = Stroke(3.6f, join = StrokeJoin.Round))
+            drawPath(zPath, fill.copy(alpha = 0.24f * opacity), style = Stroke(2.2f, join = StrokeJoin.Round))
+            drawPath(zPath, fill.copy(alpha = opacity))
+            drawPath(zPath, outline.copy(alpha = opacity), style = Stroke(0.9f, join = StrokeJoin.Round))
         }
     }
 }
@@ -180,13 +184,19 @@ private fun DrawScope.drawRisingZ(zPath: Path, p: Float, baseX: Float) {
 @Composable
 fun WaitingMark() {
     val paths = remember { PeonPaths() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var frame by remember { mutableIntStateOf(((System.currentTimeMillis() / SLEEP_MS) % SLEEP_FRAMES).toInt()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(SLEEP_MS)
-            frame = (frame + 1) % SLEEP_FRAMES
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(SLEEP_MS)
+                frame = (frame + 1) % SLEEP_FRAMES
+            }
         }
     }
+    val light = herdr.light
+    val zFill = if (light) PEON_Z_FILL_LIGHT else PEON_Z_FILL
+    val zOutline = if (light) PEON_Z_OUTLINE_LIGHT else PEON_Z_OUTLINE
     Canvas(Modifier.size(22.dp).semantics { contentDescription = "Waiting on helpers" }) {
         scale(scale = size.minDimension / 22f, pivot = Offset.Zero) {
             drawOval(PEON_SHADOW, topLeft = Offset(2.2f, 18.3f), size = Size(17.6f, 2.6f))
@@ -205,8 +215,8 @@ fun WaitingMark() {
             drawPath(paths.blade, PEON_BLADE_OUTLINE, style = Stroke(0.4f, join = StrokeJoin.Round))
 
             val phase = frame / SLEEP_FRAMES.toFloat()
-            drawRisingZ(paths.z, phase, 10.6f)
-            drawRisingZ(paths.z, (phase + 0.5f) % 1f, 11.4f)
+            drawRisingZ(paths.z, phase, 10.6f, zFill, zOutline)
+            drawRisingZ(paths.z, (phase + 0.5f) % 1f, 11.4f, zFill, zOutline)
         }
     }
 }
@@ -243,18 +253,21 @@ fun TeamMark(state: Attention?, waiting: Boolean, helper: Boolean, alert: AgentA
  */
 @Composable
 private fun Spinner(modifier: Modifier) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var turn by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1000L / 15)
-            turn = (turn + 28f) % 360f
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(1000L / 15)
+                turn = (turn + 28f) % 360f
+            }
         }
     }
     val color = herdr.working
     Canvas(modifier.graphicsLayer { rotationZ = turn }) {
         val stroke = Stroke(2.6.dp.toPx(), cap = StrokeCap.Round)
-        val inset = stroke.width / 2
-        val arc = Size(size.width - stroke.width, size.height - stroke.width)
+        val inset = 2.dp.toPx()
+        val arc = Size(size.width - inset * 2, size.height - inset * 2)
         drawArc(color.copy(alpha = 0.22f), 0f, 360f, false, Offset(inset, inset), arc, style = stroke)
         drawArc(color, -90f, 135f, false, Offset(inset, inset), arc, style = stroke)
     }

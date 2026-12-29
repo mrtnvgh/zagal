@@ -132,7 +132,7 @@ fun teamOf(members: List<TeamMember>): Team {
         val below = children[m.address].orEmpty().map { it to visit(it, nested || m.agent) }
         val online = below.filter { (child, _) -> !child.offline }.map { it.second }
         val base = ownAttention(m)
-        val blocked = base == Attention.Blocked
+        val blocked = m.facts?.question != null || m.state == AgentState.Blocked
         val settled = base == Attention.Idle || base == Attention.Done
         val f = m.facts
         val due = f?.isDue == true

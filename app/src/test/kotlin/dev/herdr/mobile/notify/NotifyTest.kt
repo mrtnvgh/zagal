@@ -291,4 +291,22 @@ class NotifyTest {
         val failedBg = helper("idle").failed("Quota exhausted").let { it.copy(facts = it.facts!!.copy(background = true)) }
         assertEquals(listOf("$host t1" to Alert.Done), w.rings(session(lead("idle"), failedBg)))
     }
+
+    @Test
+    fun aDueLeadStaysWorkingAndLateBackgroundRetractsDone() {
+        val w = Watch()
+        w.rings(session(lead("working")))
+        val dueLead = lead("idle").let { it.copy(facts = it.facts!!.copy(turn = 2, due = 2)) }
+        val duringDue = w.tend(session(dueLead), nobodyLooking)
+        assertEquals(emptyList<Ring>() to listOf("$host t1"), duringDue.rings to duringDue.working.map { it.address })
+        val pastDue = lead("idle").let { it.copy(facts = it.facts!!.copy(turn = 3, due = 2)) }
+        val done = w.tend(session(pastDue), nobodyLooking).rings.single()
+        assertEquals(Alert.Done, done.alert)
+        assertTrue(w.stands(done))
+        // A late background label retracts the pending Done notification.
+        val lateBg = pastDue.copy(facts = pastDue.facts!!.copy(background = true))
+        val retracted = w.tend(session(lateBg), nobodyLooking)
+        assertEquals(listOf(done.uid), retracted.settled)
+        assertFalse(w.stands(done))
+    }
 }
