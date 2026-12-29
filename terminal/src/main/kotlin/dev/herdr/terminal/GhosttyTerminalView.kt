@@ -62,13 +62,16 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
   var onInputBytes: ((ByteArray) -> Unit)? = null
   var onGridResize: ((cols: Int, rows: Int) -> Unit)? = null
 
+  /** The grid took a new size; see [TerminalView.onGridSize]. */
+  var onGridSize: (() -> Unit)? = null
+
   /** A link tapped (OSC 8 or a written http(s) URL), for the host to open; true when it did. */
   var onLink: ((String) -> Boolean)? = null
 
   /** Tapped while [observeOnly]: the soft keyboard stays down, and the host may prompt to take over. */
   var onObserveTap: (() -> Unit)? = null
 
-  /** The user pinched the font to a new size (dp). */
+  /** The user pinched the font to a new size (dp), and let go. */
   var onZoom: ((Float) -> Unit)? = null
 
   /**
@@ -99,8 +102,17 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
       invalidate()
     }
 
-  // The grid's size for the program, kept back while only watching.
-  private val sizeReports = SizeReports { cols, rows -> onGridResize?.invoke(cols, rows) }
+  // The size laid out, for the grid and the program once it settles; the program's kept back while only watching.
+  private val sizeReports = SizeReports(
+    resize = { cols, rows ->
+      resizeGrid(cols, rows)
+      onGridSize?.invoke()
+    },
+    report = { cols, rows -> onGridResize?.invoke(cols, rows) },
+  )
+
+  /** See [TerminalView.attachedAt]. */
+  fun attachedAt(cols: Int, rows: Int) = sizeReports.attachedAt(cols, rows)
 
   /** While true, layout changes resize the grid without [onGridResize]; see [TerminalView.observeOnly]. */
   var observeOnly: Boolean
@@ -109,9 +121,18 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
       sizeReports.observeOnly = value
     }
 
-  /** The grid's size (columns, rows) once laid out; see [TerminalView.gridSize]. */
-  var gridSize: Pair<Int, Int>? = null
-    private set
+  /** See [TerminalView.layoutMoving]. */
+  var layoutMoving: Boolean
+    get() = sizeReports.layoutMoving
+    set(value) {
+      sizeReports.layoutMoving = value
+    }
+
+  /** See [TerminalView.commitSize]. */
+  fun commitSize() = sizeReports.settle()
+
+  /** The size (columns, rows) last laid out, the grid's or soon to be; see [TerminalView.gridSize]. */
+  val gridSize: Pair<Int, Int>? get() = sizeReports.laid
 
   /** Sticky-modifier source for accessory-bar keys and IME text (optional). */
   var accessoryBar: TerminalAccessoryBar? = null
@@ -126,6 +147,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
   private val underlineThickness get() = painter.underlineThickness
 
   // ── Grid state ──
+  // The grid's own size: what's laid out ([gridSize]) once that settles.
   private var cols = INITIAL_COLS
   private var rows = INITIAL_ROWS
   // One display list per grid row, re-recorded only when the row changes, moved
@@ -143,6 +165,8 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
   private var recorded = BooleanArray(0)
   private var gridWidthPx = 0
   private var gridHeightPx = 0
+  // The view's height the grid's rows were last right for.
+  private var restHeight = 0
   private var snapshotBuf: ByteBuffer? = null
 
   // ── Selection state ──
@@ -276,7 +300,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
       override fun onLongPress(e: MotionEvent) {
         if (handle == 0L || finished || scaleDetector.isInProgress) return
         lastPressCol = (e.x / cellWidth).toInt().coerceIn(0, cols - 1)
-        lastPressRow = (e.y / cellHeight).toInt().coerceIn(0, rows - 1)
+        lastPressRow = rowAt(e.y).coerceIn(0, rows - 1)
         pressedLink = linkAt(lastPressCol, lastPressRow)
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         selectionMode = GhosttyVt.selectWord(handle, lastPressCol, lastPressRow)
@@ -321,30 +345,50 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
   )
 
   // Mirrors the iOS pinch-zoom: every 0.1 of accumulated scale steps the
-  // font size by ±1dp through the same path as the fontSize prop.
+  // font size by ±1dp. Until the fingers let go the grid is only drawn that
+  // much bigger or smaller; then it takes the font and the size that makes, once.
   private var pinchScale = 1f
   private var pinchLastScale = 1f
+  private var pinchFont: Float? = null
   private val scaleDetector = ScaleGestureDetector(
     context,
     object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
       override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
         pinchScale = 1f
         pinchLastScale = 1f
+        pinchFont = painter.fontSizeDp
+        sizeReports.pinching = true
         return true
       }
 
       override fun onScale(detector: ScaleGestureDetector): Boolean {
+        val font = pinchFont ?: return true
         pinchScale *= detector.scaleFactor
         val steps = ((pinchScale - pinchLastScale) / PINCH_SCALE_STEP).toInt()
         if (steps != 0) {
           pinchLastScale += steps * PINCH_SCALE_STEP
-          setFontSize(painter.fontSizeDp + steps)
-          onZoom?.invoke(painter.fontSizeDp)
+          pinchFont = (font + steps).coerceIn(GridPainter.MIN_FONT_SIZE_DP, GridPainter.MAX_FONT_SIZE_DP)
+          invalidate()
         }
         return true
       }
+
+      override fun onScaleEnd(detector: ScaleGestureDetector) = endPinch()
     }
   )
+
+  private fun endPinch() {
+    val font = pinchFont ?: return
+    pinchFont = null
+    if (font != painter.fontSizeDp) {
+      setFontSize(font)
+      // Before the grid takes its size: the host is to know whose font made it.
+      onZoom?.invoke(font)
+    }
+    sizeReports.pinching = false
+    if (!layoutMoving) commitSize()
+    invalidate()
+  }
 
   init {
     isFocusable = true
@@ -356,8 +400,8 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
 
   /**
    * Base font size in dp (default 14, clamped to 4–64 like iOS); pinch-to-zoom
-   * steps from the current value. Content reflows in place — libghostty-vt
-   * owns the grid state, so no output is lost.
+   * steps from the current value. The cells are drawn in it at once; how many
+   * there's room for now settles as any new size does.
    */
   fun setFontSize(dp: Float) {
     if (painter.setFontSize(dp)) remeasure()
@@ -380,7 +424,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
   private fun remeasure() {
     // Cell geometry moved under any active selection handles.
     if (selectionMode || actionMode != null) clearSelection()
-    updateGridGeometry(force = true)
+    updateGridGeometry(redraw = true)
   }
 
   /**
@@ -397,7 +441,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
    * advances keep every glyph on its own cell. Off disables liga/calt.
    */
   fun setLigatures(enabled: Boolean) {
-    if (painter.setLigatures(enabled)) updateGridGeometry(force = true)
+    if (painter.setLigatures(enabled)) updateGridGeometry(redraw = true)
   }
 
   /**
@@ -422,7 +466,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
   private fun openLinkAt(x: Float, y: Float): Boolean {
     if (cellWidth <= 0f || cellHeight <= 0) return false
     val col = (x / cellWidth).toInt()
-    val row = (y / cellHeight).toInt()
+    val row = rowAt(y)
     if (col !in 0 until cols || row !in 0 until rows) return false
     val link = linkAt(col, row) ?: return false
     return onLink?.invoke(link) == true
@@ -454,6 +498,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
   fun destroy() {
     if (pacer.pending) Choreographer.getInstance().removeFrameCallback(frameCallback)
     pacer.detach()
+    sizeReports.cancel()
     blinkScheduled = false
     removeCallbacks(blinkRunnable)
     scroller.abortAnimation()
@@ -507,8 +552,8 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
     val notches = abs(deltaRows)
     when (GhosttyVt.scrollTarget(handle)) {
       1 -> GhosttyVt.encodeWheel(
-        handle, deltaRows < 0, notches, lastTouchX, lastTouchY,
-        width, height, cellWidth.roundToInt(), cellHeight
+        handle, deltaRows < 0, notches, lastTouchX, lastTouchY + drawOffsetY,
+        width, max(height, gridHeightPx), cellWidth.roundToInt(), cellHeight
       )?.let(::sendBytes)
       2 -> {
         val key = if (deltaRows < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN
@@ -596,24 +641,48 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
 
   override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
     super.onSizeChanged(w, h, oldw, oldh)
-    updateGridGeometry(force = false)
+    updateGridGeometry(redraw = false)
   }
 
-  private fun updateGridGeometry(force: Boolean) {
+  /** The layout or the cells' size changed; [redraw]: how cells are drawn did. */
+  private fun updateGridGeometry(redraw: Boolean) {
     if (width <= 0 || height <= 0 || handle == 0L) return
+    // The cells it has, as they're drawn now: that loses none of them.
+    if (redraw && gridSize != null) resizeGrid(cols, rows)
     val newCols = max(2, floor(width / cellWidth).toInt())
     val newRows = max(2, height / cellHeight)
-    val changed = newCols != cols || newRows != rows
-    cols = newCols
-    rows = newRows
-    if (changed || force || rowNodes.size != rows) {
-      GhosttyVt.resize(handle, cols, rows, cellWidth.roundToInt(), cellHeight)
-      allocateGridBuffers()
-      gridSize = cols to rows
-      sizeReports.laidOut(cols, rows)
-    }
+    sizeReports.laidOut(newCols, newRows)
+    if (newCols == cols && newRows == rows) restHeight = height
     scheduleFrame()
   }
+
+  /**
+   * Gives the grid a size. A smaller one cuts rows or columns that only the
+   * program can draw again, and any ends a synchronized update: so only once a
+   * size has settled ([sizeReports]), as the program is told it too.
+   */
+  private fun resizeGrid(newCols: Int, newRows: Int) {
+    if (handle == 0L) return
+    cols = newCols
+    rows = newRows
+    restHeight = height
+    GhosttyVt.resize(handle, cols, rows, cellWidth.roundToInt(), cellHeight)
+    allocateGridBuffers()
+    scheduleFrame()
+  }
+
+  /** How far up the grid is drawn while the view has another height than it: see [GridPainter.drawOffset]. */
+  private val drawOffsetY: Float
+    // Reading back in history, the top stays, as it does when the grid follows.
+    get() = if (scrolledBack) 0f else GridPainter.drawOffset(
+      height, restHeight, rows, cellHeight * pinchZoom, painter.lastFilledRow, if (cursorVisible) cursorY else -1,
+    )
+
+  /** How much bigger than its font the grid is drawn, mid-pinch. */
+  private val pinchZoom: Float get() = pinchFont?.let { it / painter.fontSizeDp } ?: 1f
+
+  /** The grid's row at a height in the view (it may be none of them). */
+  private fun rowAt(y: Float): Int = floor((y + drawOffsetY) / cellHeight).toInt()
 
   private fun allocateGridBuffers() {
     gridWidthPx = max(1, ceil(cols * cellWidth).toInt())
@@ -878,7 +947,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
 
   private fun selectionContentRect(): Rect {
     val bounds = selectionBounds()
-    return if (bounds != null) {
+    val rect = if (bounds != null) {
       val singleRow = bounds.top == bounds.bottom
       Rect(
         if (singleRow) bounds.startX.toInt() else 0,
@@ -894,14 +963,16 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
         (lastPressRow + 1) * cellHeight
       )
     }
+    return rect.apply { offset(0, -drawOffsetY.roundToInt()) }
   }
 
   /** Returns which handle (start/end) is under the touch, arming the drag anchor. */
   private fun hitTestHandle(x: Float, y: Float): Int {
     val bounds = selectionBounds() ?: return HANDLE_NONE
     val slop = HANDLE_HIT_SLOP_DP * resources.displayMetrics.density
-    val distStart = hypot(x - bounds.startX, y - handleCenterY(bounds.top))
-    val distEnd = hypot(x - bounds.endX, y - handleCenterY(bounds.bottom))
+    val gridY = y + drawOffsetY
+    val distStart = hypot(x - bounds.startX, gridY - handleCenterY(bounds.top))
+    val distEnd = hypot(x - bounds.endX, gridY - handleCenterY(bounds.bottom))
     // Dragging one handle keeps the other end where it is.
     return when {
       distEnd <= slop && distEnd <= distStart -> {
@@ -932,7 +1003,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
   private fun dragSelection(x: Float, y: Float) {
     if (handle == 0L) return
     val col = (x / cellWidth).toInt().coerceIn(0, cols - 1)
-    val row = ((y / cellHeight).toInt() - dragBiasRows).coerceIn(0, rows - 1)
+    val row = (rowAt(y) - dragBiasRows).coerceIn(0, rows - 1)
     GhosttyVt.setSelection(handle, dragAnchorCol, dragAnchorRow, col, row)
     magnifier.show(x, y)
     scheduleFrame()
@@ -1026,6 +1097,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
 
   override fun onDetachedFromWindow() {
     super.onDetachedFromWindow()
+    endPinch()
     pacer.detach()
     syncBlinkTimer()
   }
@@ -1039,7 +1111,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
   private fun recordRows(buf: ByteBuffer, count: Int, snapCols: Int) {
     movedFrom.fill(-1)
     recorded.fill(false)
-    painter.keepSelections()
+    painter.keepRows()
     repeat(count) {
       val at = buf.position()
       val row = buf.int
@@ -1050,7 +1122,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
       if (from >= 0) {
         if (row in movedFrom.indices && from in movedFrom.indices) {
           movedFrom[row] = from
-          painter.moveSelection(from, row, selStart, selEnd)
+          painter.moveRow(from, row, selStart, selEnd)
         }
         return@repeat
       }
@@ -1076,6 +1148,10 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
   override fun onDraw(canvas: Canvas) {
     canvas.drawColor(painter.defaultBg)
     if (held) return
+    // The grid, where and as big as it shows until it takes the view's size.
+    canvas.save()
+    canvas.translate(0f, -drawOffsetY)
+    canvas.scale(pinchZoom, pinchZoom)
     // Rows replay only on a hardware canvas: a software one (a View.draw into
     // a bitmap) gets the background and overlays.
     if (canvas.isHardwareAccelerated) {
@@ -1091,6 +1167,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
       drawCursor(canvas)
     }
     drawSelectionHandles(canvas)
+    canvas.restore()
     drawScrollIndicator(canvas)
     drawJumpToBottomChip(canvas)
   }
@@ -1165,7 +1242,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
 
   private fun sendMouse(action: Int, button: Int, x: Float, y: Float, meta: Int, anyPressed: Boolean) {
     GhosttyVt.encodeMouse(
-      handle, action, button, meta, x, y, width, height, cellWidth.roundToInt(), cellHeight, anyPressed
+      handle, action, button, meta, x, y + drawOffsetY, width, max(height, gridHeightPx), cellWidth.roundToInt(), cellHeight, anyPressed
     )?.let(::sendBytes)
   }
 
@@ -1201,7 +1278,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
         if (button != MOUSE_LEFT) return true
         if (selectionMode || actionMode != null) clearSelection() else GhosttyVt.clearSelection(handle)
         val col = (x / cellWidth).toInt().coerceIn(0, cols - 1)
-        val row = (y / cellHeight).toInt().coerceIn(0, rows - 1)
+        val row = rowAt(y).coerceIn(0, rows - 1)
         val cell = row * cols + col
         val now = SystemClock.uptimeMillis()
         val double = cell == lastClickCell && now - lastClickAt <= ViewConfiguration.getDoubleTapTimeout()
@@ -1222,7 +1299,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
           sendMouse(MOUSE_MOTION, mouseButton(event.buttonState), x, y, meta, anyPressed = true)
         } else if (mouseSelecting) {
           val col = (x / cellWidth).toInt().coerceIn(0, cols - 1)
-          val row = (y / cellHeight).toInt().coerceIn(0, rows - 1)
+          val row = rowAt(y).coerceIn(0, rows - 1)
           if (!mouseMoved && col == dragAnchorCol && row == dragAnchorRow) return true
           mouseMoved = true
           GhosttyVt.setSelection(handle, dragAnchorCol, dragAnchorRow, col, row)
@@ -1299,7 +1376,7 @@ internal class GhosttyTerminalView(context: Context) : View(context) {
   private fun linkSpanAt(x: Float, y: Float): IntRange? {
     if (cellWidth <= 0f || cellHeight <= 0) return null
     val col = (x / cellWidth).toInt()
-    val row = (y / cellHeight).toInt()
+    val row = rowAt(y)
     if (col !in 0 until cols || row !in 0 until rows) return null
     if (onLink == null || handle == 0L) return null
     // One call, not one a neighboring cell: this runs on every move of the pointer.

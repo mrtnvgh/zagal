@@ -44,9 +44,10 @@ data class KeyColors(
 
 /**
  * A ghostty-backed terminal: the grid, plus a key bar (Termux's keys, paste
- * and enter) under it, which rides the soft keyboard while it's up. The host owns transport and
- * session lifecycle; this view renders bytes pushed via [write] and reports
- * user input and grid resizes through [onInput] and [onResize].
+ * and enter) under it. The host lays it out above the soft keyboard, so the bar
+ * rides on it. The host owns transport and session lifecycle too; this view
+ * renders bytes pushed via [write] and reports user input and grid resizes
+ * through [onInput] and [onResize].
  *
  * Main thread only: every method, and every callback fires on it.
  */
@@ -54,8 +55,19 @@ class TerminalView(context: Context) : LinearLayout(context) {
     /** Bytes for the PTY: typed text, encoded keys, pastes, VT query replies. */
     var onInput: ((ByteArray) -> Unit)? = null
 
-    /** The grid's size in cells; fires once laid out and on every change, but not while [observeOnly]. */
+    /**
+     * The grid's size in cells, for the program: once laid out, then each new
+     * one when it has settled (an animation's or a drag's last), unless it's
+     * the one the program has. Not while [observeOnly].
+     */
     var onResize: ((cols: Int, rows: Int) -> Unit)? = null
+
+    /**
+     * The grid took a new size, [gridSize]: the first laid out, then each one
+     * that settled. Unlike [onResize] while [observeOnly] too, when the program
+     * won't draw again for it: its screen needs painting anew, by the host.
+     */
+    var onGridSize: (() -> Unit)? = null
 
     /**
      * A link the user tapped (with a mouse, Ctrl+clicked) or picked from the
@@ -75,12 +87,13 @@ class TerminalView(context: Context) : LinearLayout(context) {
     /** Tapped while [observeOnly]; the soft keyboard stays closed. */
     var onObserveTap: (() -> Unit)? = null
 
-    /** The user pinched to a new font size (dp). */
+    /** The user pinched to a new font size (dp): once, as they let go. */
     var onZoom: ((Float) -> Unit)? = null
 
     private val terminal = GhosttyTerminalView(context).also { view ->
         view.onInputBytes = { bytes -> onInput?.invoke(bytes) }
         view.onGridResize = { cols, rows -> onResize?.invoke(cols, rows) }
+        view.onGridSize = { onGridSize?.invoke() }
         view.onLink = { link -> onLink?.invoke(link) == true }
         view.onImages = { uris -> onImages?.invoke(uris) }
         view.onObserveTap = { onObserveTap?.invoke() }
@@ -91,7 +104,8 @@ class TerminalView(context: Context) : LinearLayout(context) {
      * Watching only: the grid still follows the layout, the soft keyboard, the
      * rotation and the font, but [onResize] isn't called, so the program's
      * terminal keeps its size. Set to false again, [onResize] gets the grid's
-     * size at once (when it's been laid out), then every change as usual.
+     * size at once (when it's been laid out, and unless the program has it: see
+     * [attachedAt]), then its changes as usual.
      * False by default.
      *
      * For the host (the app's `TerminalHost`): set it before the view is laid
@@ -108,8 +122,40 @@ class TerminalView(context: Context) : LinearLayout(context) {
             terminal.observeOnly = value
         }
 
-    /** The grid's size in cells (columns, rows), as last laid out; null before that. */
+    /**
+     * The size in cells (columns, rows) there's room for, as last laid out;
+     * null before that. The grid takes it, and [onResize] gets it, once it
+     * has settled, or at [commitSize].
+     */
     val gridSize: Pair<Int, Int>? get() = terminal.gridSize
+
+    /** The room the grid has in pixels (width, height), as last laid out: this view's, less the key bar's. */
+    val gridArea: Pair<Int, Int> get() = terminal.width to terminal.height
+
+    /**
+     * The host says so while the layout is on its way somewhere (the soft
+     * keyboard sliding, or dragged by a back swipe): however slow, sizes wait
+     * for its end. Until then the grid is drawn as it was, its last lines kept
+     * above the bottom edge.
+     */
+    var layoutMoving: Boolean
+        get() = terminal.layoutMoving
+        set(value) {
+            terminal.layoutMoving = value
+        }
+
+    /**
+     * The grid takes [gridSize] now rather than once it settles: for the host
+     * about to attach at it, so the program's first paint finds it.
+     */
+    fun commitSize() = terminal.commitSize()
+
+    /**
+     * The program has this size: the host attached to it so. [onResize] leaves
+     * that one out, and gets the grid's if it became another meanwhile. Call it
+     * once a size can be sent.
+     */
+    fun attachedAt(cols: Int, rows: Int) = terminal.attachedAt(cols, rows)
 
     private val accessoryBar = TerminalAccessoryBar(context).also { bar ->
         bar.onKey = terminal::sendAccessoryKey
@@ -125,10 +171,11 @@ class TerminalView(context: Context) : LinearLayout(context) {
         terminal.accessoryBar = accessoryBar
         addView(terminal, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         addView(accessoryBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        // The bar rides the soft keyboard, padded by the overlap so it sits
-        // right above it (and, per [KeyBarMode], shows only while it's up).
+        // Per [KeyBarMode], the bar shows only while the soft keyboard is up.
         // Insets aren't always dispatched to nested views, so size changes
-        // re-check too.
+        // re-check too. Keeping clear of the keyboard is the host's alone:
+        // insets here are those the keyboard ends at, already as it starts to
+        // move, and padding by them would put the bar mid-screen ahead of it.
         ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
             syncAccessoryBar(insets)
             insets
@@ -143,26 +190,12 @@ class TerminalView(context: Context) : LinearLayout(context) {
             KeyBarMode.OFF -> false
         }
         val visibility = if (shown) VISIBLE else GONE
-        var changed = accessoryBar.visibility != visibility
+        if (accessoryBar.visibility == visibility) return
         accessoryBar.visibility = visibility
-        // Edge-to-edge windows don't resize for the keyboard; it covers us.
-        // Pad by the covered amount so the bar sits above the IME and the
-        // terminal shrinks. Hosts that already handle the keyboard leave no
-        // overlap, so the padding stays zero.
-        val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-        val location = IntArray(2)
-        getLocationInWindow(location)
-        val gapBelow = rootView.height - (location[1] + height)
-        val overlap = if (imeVisible) (imeBottom - gapBelow).coerceAtLeast(0) else 0
-        if (paddingBottom != overlap) {
-            setPadding(0, 0, 0, overlap)
-            changed = true
-        }
         // From onSizeChanged this runs inside layout(), which drops a layout asked
         // for in it as it ends: ask again after, or the grid and the bar keep the
-        // sizes they had with the old padding (a grid 0 rows high, coming back
-        // to the app with the keyboard up).
-        if (changed) post(::requestLayout)
+        // sizes they had.
+        post(::requestLayout)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

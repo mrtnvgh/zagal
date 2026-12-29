@@ -81,6 +81,7 @@ dependencies {
     implementation(libs.compose.foundation)
     implementation(libs.compose.material3)
     testImplementation(kotlin("test-junit"))
+    testImplementation(libs.kotlinx.coroutines.test)
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.navigation.compose)

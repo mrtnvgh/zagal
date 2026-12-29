@@ -77,6 +77,11 @@ internal class GridPainter(private val context: Context) {
     private set
   var rowSelEndWide = BooleanArray(0)
     private set
+  // Whether anything shows on each row, as its last record had it.
+  private var rowFilled = BooleanArray(0)
+
+  /** The lowest row with anything on it (text, or a background of its own); -1 when there's none. */
+  val lastFilledRow: Int get() = rowFilled.lastIndexOf(true)
 
   var defaultBg = 0xFF000000.toInt()
   var defaultFg = 0xFFFFFFFF.toInt()
@@ -189,23 +194,28 @@ internal class GridPainter(private val context: Context) {
     rowSelStart = IntArray(rows) { -1 }
     rowSelEnd = IntArray(rows) { -1 }
     rowSelEndWide = BooleanArray(rows)
+    rowFilled = BooleanArray(rows)
   }
 
-  // The rows' selections as the frame began, for rows moved from them.
+  // What's known of the rows as the frame began, for rows moved from them.
   private var keptSelEndWide = BooleanArray(0)
+  private var keptFilled = BooleanArray(0)
 
-  /** Before a frame's records: the rows' selections as they are. */
-  fun keepSelections() {
+  /** Before a frame's records: the rows as they are. */
+  fun keepRows() {
     if (keptSelEndWide.size != rowSelEndWide.size) keptSelEndWide = BooleanArray(rowSelEndWide.size)
     rowSelEndWide.copyInto(keptSelEndWide)
+    if (keptFilled.size != rowFilled.size) keptFilled = BooleanArray(rowFilled.size)
+    rowFilled.copyInto(keptFilled)
   }
 
   /** Row [to] shows what row [from] did (it scrolled), selected [selStart]–[selEnd]. */
-  fun moveSelection(from: Int, to: Int, selStart: Int, selEnd: Int) {
+  fun moveRow(from: Int, to: Int, selStart: Int, selEnd: Int) {
     if (to >= rowSelStart.size || from >= keptSelEndWide.size) return
     rowSelStart[to] = selStart
     rowSelEnd[to] = selEnd
     rowSelEndWide[to] = keptSelEndWide[from]
+    rowFilled[to] = keptFilled[from]
   }
 
   /**
@@ -293,6 +303,9 @@ internal class GridPainter(private val context: Context) {
       cellUnderlineColor[col] = underlineColor
     }
     buf.position(nextRecord)
+    if (rowIndex < rowFilled.size) {
+      rowFilled[rowIndex] = (0 until colCount).any { cellBg[it] != defaultBg || !blank(it) || cellFlags[it] and DECORATIONS != 0 }
+    }
     if (canvas == null) return
 
     val top = (rowIndex * cellHeight).toFloat()
@@ -561,6 +574,22 @@ internal class GridPainter(private val context: Context) {
       !focused -> CURSOR_STYLE_BLOCK_HOLLOW
       blinkedOff -> null
       else -> style
+    }
+
+    /**
+     * How far up (px) to draw a grid of [rows] rows, each [rowHeight] px, laid
+     * out in [restHeight] px, while the view is [height] px and the grid hasn't
+     * followed yet. As the grid itself will when it does: what's at the bottom
+     * ([lastFilledRow]: a prompt, the footer under it) stays above the edge
+     * coming up, and follows it down again (then it's less than 0), but what
+     * ends higher stays where it is until the edge gets there. The cursor
+     * ([cursorRow], -1: none) never leaves at the top.
+     */
+    fun drawOffset(height: Int, restHeight: Int, rows: Int, rowHeight: Float, lastFilledRow: Int, cursorRow: Int): Float {
+      val last = max(lastFilledRow, cursorRow)
+      if (height > restHeight) return if (last >= rows - 1) (restHeight - height).toFloat() else 0f
+      val up = max(0f, (last + 1) * rowHeight - height)
+      return if (cursorRow >= 0) minOf(up, cursorRow * rowHeight) else up
     }
 
     /** WCAG's contrast ratio of two colors (1–21). */

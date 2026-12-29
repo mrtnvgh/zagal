@@ -28,13 +28,25 @@ against it.
 ```kotlin
 class TerminalView(context: Context) : LinearLayout {
     var onInput: ((ByteArray) -> Unit)?             // bytes for the PTY
-    var onResize: ((cols: Int, rows: Int) -> Unit)? // after layout and on every change
-    var onLink: ((String) -> Unit)?                 // Ctrl+tap or long-press "Open link" (OSC 8 or http(s) text)
+    var onResize: ((cols: Int, rows: Int) -> Unit)? // for the program: once laid out, then each new size as it settles
+    var onGridSize: (() -> Unit)?                   // the grid took a new gridSize, observed or not
+    var onLink: ((String) -> Boolean)?              // tap, Ctrl+click or "Open link" (OSC 8 or http(s) text); true: opened
+    var onImages: ((List<Uri>) -> Unit)?            // images pasted or from the keyboard, to send
+    var onObserveTap: (() -> Unit)?                 // tapped while observeOnly
+    var onZoom: ((Float) -> Unit)?                  // pinched to a new font size (dp), once let go
     var observeOnly: Boolean                        // watching: the grid resizes without onResize
-    val gridSize: Pair<Int, Int>?                   // as last laid out, observed or not
-    fun write(data: ByteArray, done: (() -> Unit)? = null)
-    fun finish(exitCode: Int)                       // stop forwarding input
+    var layoutMoving: Boolean                       // set while the keyboard moves: sizes wait for its end
+    var held: Boolean                               // draw only the background, still parsing
+    val gridSize: Pair<Int, Int>?                   // as last laid out; the grid takes it once it settles
+    val gridArea: Pair<Int, Int>                    // the room it has in pixels, less the key bar
+    fun commitSize()                                // ...or now: right before attaching at it
+    fun attachedAt(cols: Int, rows: Int)            // the program has this size: onResize only for another
+    fun write(data: ByteArray)
+    fun paste(text: String)                         // the host's own text, without asking
+    fun finish()                                    // stop forwarding input
     fun destroy()                                   // free native state
+    fun showKeyboard()
+    fun hideKeyboard()
     fun setFontSize(dp: Float)                      // default 14, clamped 4–64
     fun setTypeface(typeface: Typeface?)            // null: system monospace
     fun setLigatures(enabled: Boolean)
@@ -52,7 +64,20 @@ data class KeyColors(background, key, foreground, activeKey, activeForeground)
 
 Colors are strings in ghostty syntax (`#rrggbb`, X11 names).
 
+**The soft keyboard** is the host's to make room for: in an edge-to-edge window
+it covers the view, which doesn't pad itself. Lay the view out above it (in
+Compose, `Modifier.imePadding()`) and the key bar rides on it. Set
+`layoutMoving` while it slides (`WindowInsets.ime` isn't at
+`WindowInsets.imeAnimationTarget`).
+
+**Sizes** settle before anything takes them: the grid and the program get the
+last one, together, once nothing has moved for 150 ms (nor `layoutMoving`, nor a
+pinch); the first layout, `commitSize()` and the end of `observeOnly` don't
+wait. Until then the grid is drawn as it was, shifted so its last lines stay in
+view. A size that comes back to where it was changes nothing, so a live stream
+never has to be attached again for a resize.
+
 **Threading:** main thread only. Every method must be called on it and every
-callback fires on it. `write` parses synchronously and then calls `done`, so
-grant credit for the bytes from `done`. Drawing happens on the next
-Choreographer frame. Call `destroy()` when the view leaves for good.
+callback fires on it. `write` parses before it returns, so grant credit for the
+bytes then. Drawing happens on the next Choreographer frame. Call `destroy()`
+when the view leaves for good.

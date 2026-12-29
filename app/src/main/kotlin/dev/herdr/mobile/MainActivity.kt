@@ -24,7 +24,8 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -38,7 +39,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,8 +51,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.core.util.Consumer
@@ -278,11 +283,24 @@ private fun App(main: MainViewModel, limits: LimitsViewModel, team: TeamActionsV
     LaunchedEffect(team) { team.opened.collect(openTerminal) }
     OnNewIntent { if (it.data?.host != "ask") nav.handleDeepLink(it) }
     val entry by nav.currentBackStackEntryAsState()
+    // The bar comes and goes behind the keyboard: gone once that covers it (or,
+    // a smaller one, is up), back as it starts to close. What's above them both
+    // then moves with the keyboard, never by the bar's height at once.
+    val density = LocalDensity.current
+    val ime = WindowInsets.ime
+    val imeTarget = WindowInsets.imeAnimationTarget
+    var barHeight by remember { mutableIntStateOf(0) }
+    val typing by remember(density, ime, imeTarget) {
+        derivedStateOf {
+            val target = imeTarget.getBottom(density)
+            target > 0 && ime.getBottom(density) >= minOf(target, barHeight)
+        }
+    }
     Scaffold(
         bottomBar = {
-            if (!WindowInsets.isImeVisible) {
+            if (!typing) {
                 val needs = session.needYou()
-                NavigationBar {
+                NavigationBar(Modifier.onSizeChanged { barHeight = it.height }) {
                     for (d in TABS) {
                         val on = entry?.destination?.hierarchy?.any { it.hasRoute(d.route::class) } == true
                         NavigationBarItem(
