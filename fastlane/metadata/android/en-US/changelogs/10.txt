@@ -1,0 +1,4 @@
+- Animated sleeping peon for leads waiting on subagents (with light-theme Z contrast) and bolder working spinner matching desktop size
+- Pause spinner and peon animations when the app is backgrounded to save battery
+- Kanagawa status colors aligned with desktop (green working, blue done check, gray idle ring)
+- Background task (bg) and queued reply (reply) states across agent rows, action sheet, and notifications
